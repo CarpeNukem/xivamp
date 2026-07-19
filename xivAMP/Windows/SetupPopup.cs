@@ -39,7 +39,7 @@ public sealed class SetupPopup : IDisposable
     private bool creatingVisualSet;
     private bool focusVisualSetName;
     private string visualGroupsModDir = string.Empty;
-    private IReadOnlyDictionary<string, string[]> visualGroups = new Dictionary<string, string[]>();
+    private IReadOnlyDictionary<string, PenumbraOptionGroup> visualGroups = new Dictionary<string, PenumbraOptionGroup>();
     private string visualGroupsError = string.Empty;
 
     public SetupPopup(Plugin plugin, XivAmpController controller, FileDialogManager fileDialogManager)
@@ -238,9 +238,13 @@ public sealed class SetupPopup : IDisposable
         this.EnsureSelectedPreset(presets);
 
         var selectedPreset = this.SelectedPreset(presets);
+        var activePresetName = this.plugin.Configuration.ActivePlaylistPresetName;
+        var selectedIsModified = this.plugin.Configuration.ActivePlaylistPresetModified
+            && selectedPreset is not null
+            && string.Equals(selectedPreset.Name, activePresetName, StringComparison.OrdinalIgnoreCase);
         var comboLabel = selectedPreset is null
             ? "No saved playlists"
-            : $"{selectedPreset.Name} ({selectedPreset.Entries.Count})";
+            : $"{selectedPreset.Name} ({selectedPreset.Entries.Count}){(selectedIsModified ? " *" : string.Empty)}";
 
         var presetFieldWidth = MathF.Max(145, columnWidth - 56 - 68 - RowGap * 2);
         var editFieldWidth = MathF.Max(145, columnWidth - 72 - RowGap);
@@ -327,6 +331,21 @@ public sealed class SetupPopup : IDisposable
             }
         }
 
+        this.BeginSetupColumn();
+        if (!string.IsNullOrWhiteSpace(activePresetName))
+        {
+            var suffix = this.plugin.Configuration.ActivePlaylistPresetModified
+                ? " — unsaved changes"
+                : string.Empty;
+            ImGui.TextDisabled($"Active: {activePresetName}{suffix}");
+            if (this.plugin.Configuration.ActivePlaylistPresetModified && ImGui.IsItemHovered())
+                ImGui.SetTooltip("Press SAVE to update the preset, or LOAD to discard the active changes.");
+        }
+        else if (this.plugin.Configuration.Playlist.Count > 0)
+        {
+            ImGui.TextDisabled("Active playlist is not saved.");
+        }
+
         this.DrawPresetConfirmPopups();
     }
 
@@ -397,6 +416,20 @@ public sealed class SetupPopup : IDisposable
     {
         if (!string.IsNullOrWhiteSpace(this.selectedPresetName) && this.SelectedPreset(presets) is not null)
             return;
+
+        var activeName = this.plugin.Configuration.ActivePlaylistPresetName;
+        if (!string.IsNullOrWhiteSpace(activeName))
+        {
+            var active = presets.FirstOrDefault(preset =>
+                string.Equals(preset.Name, activeName, StringComparison.OrdinalIgnoreCase));
+            if (active is not null)
+            {
+                this.selectedPresetName = active.Name;
+                this.presetNameBuffer = active.Name;
+                this.renamePresetBuffer = active.Name;
+                return;
+            }
+        }
 
         var first = presets.FirstOrDefault();
         if (first is null)
@@ -554,8 +587,9 @@ public sealed class SetupPopup : IDisposable
 
         this.BeginVfxColumn(columnWidth);
         ImGui.TextDisabled("mod options");
-        foreach (var (group, options) in this.visualGroups.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
+        foreach (var (group, optionGroup) in this.visualGroups.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
         {
+            var options = optionGroup.Options;
             this.BeginVfxColumn(columnWidth);
             ImGui.PushID(group);
             ImGui.TextDisabled(group);
@@ -642,6 +676,7 @@ public sealed class SetupPopup : IDisposable
         if (current is null && !string.IsNullOrWhiteSpace(this.plugin.Configuration.DefaultVisualSetName))
         {
             this.plugin.Configuration.DefaultVisualSetName = string.Empty;
+            this.controller.MarkActivePlaylistModified();
             this.plugin.Save();
         }
 
@@ -658,6 +693,7 @@ public sealed class SetupPopup : IDisposable
         {
             this.plugin.Configuration.DefaultVisualSetName = string.Empty;
             this.plugin.Save();
+            this.controller.MarkActivePlaylistModified();
         }
 
         foreach (var set in this.controller.VisualSetsForMod(modDir))
@@ -667,6 +703,7 @@ public sealed class SetupPopup : IDisposable
             {
                 this.plugin.Configuration.DefaultVisualSetName = set.Name;
                 this.plugin.Save();
+                this.controller.MarkActivePlaylistModified();
             }
 
             if (selected)
@@ -685,7 +722,7 @@ public sealed class SetupPopup : IDisposable
         this.BeginVfxColumn(columnWidth);
         ImGui.TextDisabled("edit set");
         this.BeginVfxColumn(columnWidth);
-        ImGui.SetNextItemWidth(MathF.Max(160, columnWidth - 44 - 68 - RowGap * 2));
+        ImGui.SetNextItemWidth(MathF.Max(120, columnWidth - 44 - 68 - 76 - RowGap * 3));
         if (ImGui.BeginCombo("##visual_set", comboLabel))
         {
             if (ImGui.Selectable("(new set)", selectedSet is null))
@@ -715,6 +752,10 @@ public sealed class SetupPopup : IDisposable
         SkinnedPanel.SameRow(RowGap);
         if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##delete_visual_set", "DELETE", new Vector2(68, ButtonHeight)))
             this.DeleteSelectedVisualSet(modDir);
+
+        SkinnedPanel.SameRow(RowGap);
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##refresh_visual_options", "REFRESH", new Vector2(76, ButtonHeight)))
+            this.RefreshVisualModOptions(modDir);
 
         this.BeginVfxColumn(columnWidth);
         ImGui.TextDisabled("set name");
@@ -790,12 +831,34 @@ public sealed class SetupPopup : IDisposable
         if (string.Equals(this.visualGroupsModDir, modDir, StringComparison.Ordinal))
             return;
 
+        this.LoadVisualGroups(modDir);
+    }
+
+    private void LoadVisualGroups(string modDir)
+    {
         this.visualGroupsModDir = modDir;
         var result = this.plugin.Penumbra.GetAvailableSettings(modDir);
         this.visualGroups = result.Success && result.Value is not null
             ? result.Value
-            : new Dictionary<string, string[]>();
+            : new Dictionary<string, PenumbraOptionGroup>();
         this.visualGroupsError = result.Success ? string.Empty : result.Error;
+    }
+
+    private void RefreshVisualModOptions(string modDir)
+    {
+        this.LoadVisualGroups(modDir);
+        this.LoadChangedItems(modDir);
+
+        if (!string.IsNullOrWhiteSpace(this.visualGroupsError))
+        {
+            this.controller.SetStatus(this.visualGroupsError);
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(this.changedItemsError))
+            this.controller.SetStatus($"Refreshed VFX options; {this.changedItemsError}");
+        else
+            this.controller.SetStatus($"Refreshed VFX options: {this.visualGroups.Count} groups.");
     }
 
     private void ResetVisualSetEditor()
@@ -805,7 +868,7 @@ public sealed class SetupPopup : IDisposable
         this.selectedVisualSetName = string.Empty;
         this.visualSetNameBuffer = string.Empty;
         this.visualGroupsModDir = string.Empty;
-        this.visualGroups = new Dictionary<string, string[]>();
+        this.visualGroups = new Dictionary<string, PenumbraOptionGroup>();
         this.visualGroupsError = string.Empty;
     }
 
@@ -1113,6 +1176,11 @@ public sealed class SetupPopup : IDisposable
         if (string.Equals(modDir, this.changedItemsModDir, StringComparison.Ordinal))
             return;
 
+        this.LoadChangedItems(modDir);
+    }
+
+    private void LoadChangedItems(string modDir)
+    {
         this.changedItemsModDir = modDir;
         var result = this.plugin.Penumbra.GetChangedItemsList(modDir);
         this.changedItems = result.Success && result.Value is not null ? result.Value : Array.Empty<ChangedItem>();

@@ -39,7 +39,7 @@ Based on a full read of the codebase (2026-06-11). All items implemented except 
 
 ## Also fixed along the way
 
-- Playlist-window elapsed timer matches the main clock (seek offset; wrap only on Repeat).
+- Playlist-window elapsed timer matches the main clock (seek offset; clamp at track end). Repeat wraps the playlist instead of looping the current track clock.
 - Playlist bottom buttons hit areas aligned with the painted graphics (y −30, 22×18).
 - REM menu: correct sidebar sprite (PLEDIT 100,111 3×54), Winamp-exact positioning (items on the button column, bar 3px left), and a new CROP item (`CropToEntry`) with confirm popup.
 

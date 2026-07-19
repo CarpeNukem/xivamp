@@ -4,6 +4,8 @@ VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "xivAMP", "xivAMP\xivAMP.csproj", "{BD9EB8C1-EB1B-40B1-81A9-58C9459B67A0}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "xivAMP.Tests", "xivAMP.Tests\xivAMP.Tests.csproj", "{750D7AA7-79B2-4C93-A60E-D80FBD95078B}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -14,5 +16,9 @@ Global
 		{BD9EB8C1-EB1B-40B1-81A9-58C9459B67A0}.Debug|x64.Build.0 = Debug|x64
 		{BD9EB8C1-EB1B-40B1-81A9-58C9459B67A0}.Release|x64.ActiveCfg = Release|x64
 		{BD9EB8C1-EB1B-40B1-81A9-58C9459B67A0}.Release|x64.Build.0 = Release|x64
+		{750D7AA7-79B2-4C93-A60E-D80FBD95078B}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{750D7AA7-79B2-4C93-A60E-D80FBD95078B}.Debug|x64.Build.0 = Debug|Any CPU
+		{750D7AA7-79B2-4C93-A60E-D80FBD95078B}.Release|x64.ActiveCfg = Release|Any CPU
+		{750D7AA7-79B2-4C93-A60E-D80FBD95078B}.Release|x64.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

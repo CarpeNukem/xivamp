@@ -36,11 +36,13 @@ xivAMP works with any Penumbra mod that exposes a **single-selection option grou
 - Several **options** inside it, each one redirecting a game BGM `.scd` to a different song. Each option shows up as a track.
 - Options may live across multiple groups; xivAMP lets you switch groups and build the playlist from whichever group you choose.
 
+Multi-selection, IMC, and combining groups are not offered as music playlists because selecting one track would not reliably disable the others. Penumbra 1.7 conditional groups and options are accepted, but xivAMP warns when Penumbra's conditions may prevent a selected track from applying.
+
 Mods that bundle many songs as selectable options (commonly called "DJ mods" or "music mods") are exactly the shape xivAMP expects. A mod that only ever force-replaces one fixed file with no options won't give you a playlist to choose from.
 
 ### Track metadata (duration / bitrate / kHz)
 
-xivAMP reads your mod's `group_*.json` files to find each option's `.scd`, then parses the `.scd` to estimate **duration**, **sample rate**, and **bitrate**. This is what drives the clock, the position bar, and auto-advance. If an option has no readable `.scd`, xivAMP falls back to a default track length (so the clock still runs, just approximately).
+xivAMP reads each option's `.scd` mapping from Penumbra 1.7's schema-v4 `meta.json`. Older Penumbra mods using `group_*.json` remain supported as a fallback. xivAMP then parses the `.scd` to estimate **duration**, **sample rate**, and **bitrate**. This drives the clock, position bar, and auto-advance. If an option has no readable `.scd`, xivAMP falls back to a default track length, so the clock still runs approximately.
 
 ---
 
@@ -55,7 +57,7 @@ xivAMP reads your mod's `group_*.json` files to find each option's `.scd`, then 
    - Optionally **LOAD** a Winamp skin.
 5. **Build your playlist** - open the **Add** panel (the **ADD** button at the bottom-left of the playlist, or eject in the playlist footer). Pick a group on the left, then check/click options (tracks) on the right and use **ADD CHECKED** / **ADD GROUP**. The panel stays docked and open so you can keep adding; use the **filter** boxes to search.
 6. **Play** - double-click a track in the playlist, or press play on the main window. Use previous/next, shuffle, and repeat as usual. **Stop** returns to the silent "off" option (below).
-7. **Save your work** - in **Settings → PLAYLISTS** you can **SAVE** the current playlist as a named preset and **LOAD** it later.
+7. **Save your work** - in **Settings → PLAYLISTS** you can **SAVE** the current playlist as a named preset and **LOAD** it later. After editing a loaded preset, `*` and **unsaved changes** remain visible until you **SAVE** the update or **LOAD** the saved version again.
 
 > **Tip:** If a newly selected track doesn't start, make sure **REDRAW** is enabled - the game only applies the BGM swap when your character is redrawn.
 

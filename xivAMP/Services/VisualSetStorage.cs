@@ -177,8 +177,13 @@ internal sealed class VisualSetStorage
         if (string.IsNullOrWhiteSpace(trimmed))
             return null;
 
-        return this.LoadForModWithPaths(modDirectory).FirstOrDefault(entry =>
-            string.Equals(entry.Set.Name, trimmed, StringComparison.OrdinalIgnoreCase));
+        foreach (var entry in this.LoadForModWithPaths(modDirectory))
+        {
+            if (string.Equals(entry.Set.Name, trimmed, StringComparison.OrdinalIgnoreCase))
+                return entry;
+        }
+
+        return null;
     }
 
     private void SaveMigrated(VisualSet set)

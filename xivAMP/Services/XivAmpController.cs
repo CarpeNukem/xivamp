@@ -11,7 +11,7 @@ public sealed class XivAmpController
     private readonly Random random = new();
     private readonly HashSet<string> shuffleHistory = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyList<PenumbraMod> mods = [];
-    private IReadOnlyDictionary<string, string[]> groups = new Dictionary<string, string[]>();
+    private IReadOnlyDictionary<string, PenumbraOptionGroup> groups = new Dictionary<string, PenumbraOptionGroup>();
     private bool dataLoaded;
 
     // True while the mod's "on play" emote has already been fired for the current playback
@@ -38,7 +38,7 @@ public sealed class XivAmpController
         }
     }
 
-    public IReadOnlyDictionary<string, string[]> Groups
+    public IReadOnlyDictionary<string, PenumbraOptionGroup> Groups
     {
         get
         {
@@ -48,6 +48,12 @@ public sealed class XivAmpController
     }
 
     public AudioMetadataService AudioMetadata => this.audioMetadata;
+
+    public bool IsSupportedMusicGroup(string groupName)
+    {
+        this.EnsureDataLoaded();
+        return this.groups.TryGetValue(groupName, out var group) && group.IsSingleSelection;
+    }
 
     public static bool IsVisualSetDisabled(string name)
         => string.Equals(name, VisualSet.DisabledName, StringComparison.Ordinal);
@@ -77,6 +83,7 @@ public sealed class XivAmpController
         this.emoteActive = false;
         this.plugin.Configuration.AnimationModDirectory = directory;
         this.ClearVisualSelectionIfSourceChanged(previousSource);
+        this.MarkActivePlaylistModified();
         this.plugin.Save();
     }
 
@@ -89,6 +96,7 @@ public sealed class XivAmpController
         this.plugin.Configuration.DualSourceMode = enabled;
         this.emoteActive = false;
         this.ClearVisualSelectionIfSourceChanged(previousSource);
+        this.MarkActivePlaylistModified();
         this.plugin.Save();
     }
 
@@ -154,12 +162,13 @@ public sealed class XivAmpController
 
     public void ReloadPenumbraData()
     {
+        this.audioMetadata.InvalidateCache();
         var modsResult = this.plugin.Penumbra.GetMods();
         if (!modsResult.Success || modsResult.Value is null)
         {
             this.Status = modsResult.Error;
             this.mods = [];
-            this.groups = new Dictionary<string, string[]>();
+            this.groups = new Dictionary<string, PenumbraOptionGroup>();
             this.dataLoaded = true;
             return;
         }
@@ -193,9 +202,17 @@ public sealed class XivAmpController
             return;
         }
 
+        this.audioMetadata.InvalidateCache();
         this.ReloadGroups();
-        var count = this.groups.TryGetValue(this.plugin.Configuration.SelectedOptionGroup, out var options) ? options.Length : 0;
-        this.Status = count > 0 ? $"Refreshed - {count} options in group." : "Refreshed options.";
+        var count = this.groups.TryGetValue(this.plugin.Configuration.SelectedOptionGroup, out var group) && group.IsSingleSelection
+            ? group.Options.Length
+            : 0;
+        var supportedGroups = this.groups.Values.Count(value => value.IsSingleSelection);
+        this.Status = count > 0
+            ? $"Refreshed - {count} options in group."
+            : this.groups.Count > 0 && supportedGroups == 0
+                ? "Refreshed - no single-selection music groups found."
+                : "Refreshed options.";
     }
 
     public void SelectMod(string directory)
@@ -203,6 +220,7 @@ public sealed class XivAmpController
         var previousSource = this.EmoteSourceModDirectory;
         this.ResetActiveTrack("Reset previous mod option.", false);
         this.shuffleHistory.Clear();
+        this.ClearActivePlaylistPreset();
         this.plugin.Configuration.SelectedModDirectory = directory;
         this.plugin.Configuration.SelectedOptionGroup = string.Empty;
         this.plugin.Configuration.Playlist.Clear();
@@ -228,9 +246,13 @@ public sealed class XivAmpController
 
     public void SelectGroup(string group)
     {
+        if (!this.TryGetMusicGroup(group, out _))
+            return;
+
         if (!string.Equals(this.plugin.Configuration.SelectedOptionGroup, group, StringComparison.OrdinalIgnoreCase))
             this.ResetActiveTrack("Reset previous option group.", false);
 
+        this.ClearActivePlaylistPreset();
         this.plugin.Configuration.SelectedOptionGroup = group;
         this.BuildPlaylistFromGroup(group);
         this.plugin.Save();
@@ -244,7 +266,11 @@ public sealed class XivAmpController
             return;
         }
 
+        if (!this.TryGetMusicGroup(this.plugin.Configuration.SelectedOptionGroup, out _))
+            return;
+
         this.BuildPlaylistFromGroup(this.plugin.Configuration.SelectedOptionGroup);
+        this.ClearActivePlaylistPreset();
         this.plugin.Save();
     }
 
@@ -287,6 +313,7 @@ public sealed class XivAmpController
                 {
                     this.Status = "End of playlist.";
                     this.shuffleHistory.Clear();
+                    this.StopPlaybackEmotes();
                     this.ClearAppliedState();
                     this.plugin.Save();
                     return;
@@ -311,6 +338,7 @@ public sealed class XivAmpController
             if (!this.plugin.Configuration.RepeatEnabled && (raw < 0 || raw >= playlist.Count))
             {
                 this.Status = "End of playlist.";
+                this.StopPlaybackEmotes();
                 this.ClearAppliedState();
                 this.plugin.Save();
                 return;
@@ -330,6 +358,14 @@ public sealed class XivAmpController
         if (entry is null)
         {
             this.Status = "No playlist entry selected.";
+            return;
+        }
+
+        if (!this.TryGetMusicGroup(entry.OptionGroup, out var musicGroup)
+            || !musicGroup.Options.Contains(entry.OptionName, StringComparer.OrdinalIgnoreCase))
+        {
+            if (musicGroup.IsSingleSelection)
+                this.Status = $"{entry.Label} no longer exists in {entry.OptionGroup}.";
             return;
         }
 
@@ -376,9 +412,13 @@ public sealed class XivAmpController
             this.plugin.Configuration.IsStopped = false;
             this.plugin.Save();
             this.MaybeFireModEmote(entry);
-            this.Status = string.IsNullOrWhiteSpace(visualWarning)
+            var conditionWarning = this.audioMetadata.HasConditions(entry.OptionGroup, entry.OptionName)
+                ? "Penumbra conditions may prevent this option from applying"
+                : string.Empty;
+            var warning = string.Join("; ", new[] { visualWarning, conditionWarning }.Where(value => !string.IsNullOrWhiteSpace(value)));
+            this.Status = string.IsNullOrWhiteSpace(warning)
                 ? $"Applied {entry.Label}"
-                : $"Applied {entry.Label}; {visualWarning}";
+                : $"Applied {entry.Label}; {warning}";
             return;
         }
 
@@ -412,8 +452,8 @@ public sealed class XivAmpController
         var invalid = 0;
         foreach (var (group, option) in set.OptionSelections)
         {
-            if (!settings.Value.TryGetValue(group, out var options)
-                || !options.Contains(option, StringComparer.OrdinalIgnoreCase))
+            if (!settings.Value.TryGetValue(group, out var optionGroup)
+                || !optionGroup.Options.Contains(option, StringComparer.OrdinalIgnoreCase))
             {
                 invalid++;
                 continue;
@@ -429,7 +469,7 @@ public sealed class XivAmpController
             objectIndex,
             modDir,
             valid,
-            temporary: true,
+            temporary: this.plugin.Configuration.UseTemporarySettings,
             redraw: false,
             label: $"visual set '{set.Name}'");
         if (!result.Success)
@@ -466,15 +506,15 @@ public sealed class XivAmpController
         var missing = 0;
         foreach (var group in groups)
         {
-            if (!settings.Value.TryGetValue(group, out var options)
-                || options.Length == 0
-                || string.IsNullOrWhiteSpace(options[0]))
+            if (!settings.Value.TryGetValue(group, out var optionGroup)
+                || optionGroup.Options.Length == 0
+                || string.IsNullOrWhiteSpace(optionGroup.Options[0]))
             {
                 missing++;
                 continue;
             }
 
-            defaults[group] = options[0];
+            defaults[group] = optionGroup.Options[0];
         }
 
         if (defaults.Count == 0)
@@ -484,7 +524,7 @@ public sealed class XivAmpController
             objectIndex,
             modDir,
             defaults,
-            temporary: true,
+            temporary: this.plugin.Configuration.UseTemporarySettings,
             redraw: false,
             label: "VFX OFF");
         if (!result.Success)
@@ -581,7 +621,8 @@ public sealed class XivAmpController
         // Penumbra), or clear xivAMP's temporary settings if the group has no off option.
         // This silences the music whether or not an "off" entry exists in the playlist.
         // The current selection is kept, so Play resumes the same track.
-        this.ApplyDefaultOption(preserveCurrentIndex: true, paused: false, status: "Stopped.");
+        if (!this.ApplyDefaultOption(preserveCurrentIndex: true, paused: false, status: "Stopped."))
+            return;
 
         // Show a stopped state (no running clock / visualizer) and don't auto-advance.
         this.plugin.Configuration.IsStopped = true;
@@ -599,6 +640,7 @@ public sealed class XivAmpController
         playlist.RemoveAt(sourceIndex);
         playlist.Insert(targetIndex, entry);
         this.plugin.Configuration.CurrentIndex = currentEntry is null ? -1 : playlist.IndexOf(currentEntry);
+        this.MarkActivePlaylistModified();
         this.plugin.Save();
     }
 
@@ -606,6 +648,14 @@ public sealed class XivAmpController
     {
         if (string.IsNullOrWhiteSpace(optionGroup) || string.IsNullOrWhiteSpace(optionName))
             return;
+
+        if (!this.TryGetMusicGroup(optionGroup, out var group)
+            || !group.Options.Contains(optionName, StringComparer.OrdinalIgnoreCase))
+        {
+            if (group.IsSingleSelection)
+                this.Status = "That option is no longer available.";
+            return;
+        }
 
         var playlist = this.plugin.Configuration.Playlist;
         if (playlist.Any(entry => this.IsEntryIdentity(entry, optionGroup, optionName)))
@@ -620,8 +670,9 @@ public sealed class XivAmpController
         if (this.plugin.Configuration.CurrentIndex < 0)
             this.plugin.Configuration.CurrentIndex = 0;
 
+        this.MarkActivePlaylistModified();
         this.plugin.Save();
-        this.Status = $"Added {entry.Label}.";
+        this.Status = $"Added {entry.Label}.{this.ConditionalGroupSuffix(optionGroup)}";
     }
 
     public void AddPlaylistEntries(string optionGroup, IEnumerable<string> optionNames)
@@ -629,8 +680,13 @@ public sealed class XivAmpController
         if (string.IsNullOrWhiteSpace(optionGroup))
             return;
 
+        if (!this.TryGetMusicGroup(optionGroup, out var group))
+            return;
+
         var added = 0;
-        foreach (var optionName in optionNames.Where(option => !string.IsNullOrWhiteSpace(option)).Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (var optionName in optionNames
+                     .Where(option => !string.IsNullOrWhiteSpace(option) && group.Options.Contains(option, StringComparer.OrdinalIgnoreCase))
+                     .Distinct(StringComparer.OrdinalIgnoreCase))
         {
             if (this.plugin.Configuration.Playlist.Any(entry => this.IsEntryIdentity(entry, optionGroup, optionName)))
                 continue;
@@ -644,17 +700,21 @@ public sealed class XivAmpController
         if (this.plugin.Configuration.CurrentIndex < 0 && this.plugin.Configuration.Playlist.Count > 0)
             this.plugin.Configuration.CurrentIndex = 0;
 
+        if (added > 0)
+            this.MarkActivePlaylistModified();
+
         this.plugin.Save();
-        this.Status = added == 0 ? "Selected options are already in the playlist." : $"Added {added} tracks.";
+        this.Status = added == 0
+            ? "No new supported options were selected."
+            : $"Added {added} tracks.{this.ConditionalGroupSuffix(optionGroup)}";
     }
 
     public void AddPlaylistGroup(string optionGroup)
     {
-        if (string.IsNullOrWhiteSpace(optionGroup) || !this.groups.TryGetValue(optionGroup, out var options))
-        {
-            this.Status = "Choose an option group first.";
+        if (!this.TryGetMusicGroup(optionGroup, out var group))
             return;
-        }
+
+        var options = group.Options;
 
         // The group's first option is the default / "off" value; don't add it when adding the
         // whole group (it can still be added individually via its checkbox).
@@ -678,8 +738,13 @@ public sealed class XivAmpController
         if (this.plugin.Configuration.CurrentIndex < 0 && this.plugin.Configuration.Playlist.Count > 0)
             this.plugin.Configuration.CurrentIndex = 0;
 
+        if (added > 0)
+            this.MarkActivePlaylistModified();
+
         this.plugin.Save();
-        this.Status = added == 0 ? "Group is already in the playlist." : $"Added {added} tracks from {optionGroup}.";
+        this.Status = added == 0
+            ? "Group is already in the playlist."
+            : $"Added {added} tracks from {optionGroup}.{this.ConditionalGroupSuffix(optionGroup)}";
     }
 
     public void RemovePlaylistEntry(int index)
@@ -689,15 +754,20 @@ public sealed class XivAmpController
             return;
 
         var removed = playlist[index];
+        var removedIsApplied = this.IsEntryIdentity(
+            removed,
+            this.plugin.Configuration.LastAppliedOptionGroup,
+            this.plugin.Configuration.LastAppliedOptionName);
+        if (removedIsApplied && !this.ResetActiveTrack($"Stopped {removed.Label}.", false))
+            return;
+
         var currentEntry = this.CurrentEntry();
         playlist.RemoveAt(index);
         this.plugin.Configuration.CurrentIndex = currentEntry is null ? Math.Min(index, playlist.Count - 1) : playlist.IndexOf(currentEntry);
         if (this.plugin.Configuration.CurrentIndex < 0 && playlist.Count > 0)
             this.plugin.Configuration.CurrentIndex = Math.Min(index, playlist.Count - 1);
 
-        if (this.IsEntryIdentity(removed, this.plugin.Configuration.LastAppliedOptionGroup, this.plugin.Configuration.LastAppliedOptionName))
-            this.ClearAppliedState();
-
+        this.MarkActivePlaylistModified();
         this.plugin.Save();
         this.Status = $"Removed {removed.Label}.";
     }
@@ -716,27 +786,33 @@ public sealed class XivAmpController
 
         var keep = playlist[index];
 
-        // Clear applied state if the applied track is among the removed entries.
+        // Stop playback before removing the applied track. If Penumbra can not restore the
+        // default option, leave the playlist untouched so the UI remains truthful.
         if (!string.IsNullOrWhiteSpace(this.plugin.Configuration.LastAppliedOptionName)
             && !this.IsEntryIdentity(keep, this.plugin.Configuration.LastAppliedOptionGroup, this.plugin.Configuration.LastAppliedOptionName))
         {
-            this.ClearAppliedState();
+            if (!this.ResetActiveTrack("Stopped cropped track.", false))
+                return;
         }
 
         playlist.Clear();
         playlist.Add(keep);
         this.plugin.Configuration.CurrentIndex = 0;
+        this.MarkActivePlaylistModified();
         this.plugin.Save();
         this.Status = $"Cropped playlist to {keep.Label}.";
     }
 
     public void ClearPlaylist()
     {
-        this.ResetActiveTrack("Stopped current playlist.", false);
+        if (!this.ResetActiveTrack("Stopped current playlist.", false))
+            return;
+
         this.shuffleHistory.Clear();
         this.plugin.Configuration.Playlist.Clear();
         this.plugin.Configuration.CurrentIndex = -1;
         this.ClearAppliedState();
+        this.MarkActivePlaylistModified();
         this.plugin.Save();
         this.Status = "Playlist cleared.";
     }
@@ -771,6 +847,9 @@ public sealed class XivAmpController
             return false;
         }
 
+        this.plugin.Configuration.ActivePlaylistPresetName = preset.Name;
+        this.plugin.Configuration.ActivePlaylistPresetModified = false;
+        this.plugin.Save();
         this.Status = $"Saved playlist '{name}' ({preset.Entries.Count} tracks).";
         return true;
     }
@@ -799,10 +878,15 @@ public sealed class XivAmpController
         this.ClearAppliedState();
         this.audioMetadata.InvalidateCache();
         this.ReloadGroups();
-        this.plugin.Configuration.SelectedOptionGroup = this.groups.ContainsKey(firstPresetGroup) ? firstPresetGroup : string.Empty;
+        this.plugin.Configuration.SelectedOptionGroup = this.groups.TryGetValue(firstPresetGroup, out var presetGroup)
+            && presetGroup.IsSingleSelection
+            ? firstPresetGroup
+            : string.Empty;
         this.NormalizePlaylistEntries();
 
         var missing = this.CountMissingPresetEntries();
+        this.plugin.Configuration.ActivePlaylistPresetName = preset.Name;
+        this.plugin.Configuration.ActivePlaylistPresetModified = false;
         this.plugin.Save();
         this.Status = missing == 0
             ? $"Loaded playlist '{preset.Name}' ({this.plugin.Configuration.Playlist.Count} tracks)."
@@ -832,6 +916,12 @@ public sealed class XivAmpController
             this.log.Error(ex, "Could not delete playlist preset {Name}.", name);
             this.Status = $"Could not delete playlist '{name}': {ex.Message}";
             return false;
+        }
+
+        if (this.IsActivePlaylistPreset(preset.Name))
+        {
+            this.ClearActivePlaylistPreset();
+            this.plugin.Save();
         }
 
         this.Status = $"Deleted playlist '{preset.Name}'.";
@@ -875,6 +965,12 @@ public sealed class XivAmpController
             return false;
         }
 
+        if (this.IsActivePlaylistPreset(oldName))
+        {
+            this.plugin.Configuration.ActivePlaylistPresetName = newName;
+            this.plugin.Save();
+        }
+
         this.Status = $"Renamed playlist to '{newName}'.";
         return true;
     }
@@ -887,27 +983,22 @@ public sealed class XivAmpController
         this.Status = "Seek is visual-only until audio hook support.";
     }
 
-    public void ScanAllMetadata()
+    public void RescanPlaylistMetadata()
     {
+        var playlist = this.plugin.Configuration.Playlist;
+        if (playlist.Count == 0)
+        {
+            this.Status = "Playlist is empty.";
+            return;
+        }
+
         var modDir = this.plugin.Configuration.SelectedModDirectory;
-        if (string.IsNullOrWhiteSpace(modDir))
-        {
-            this.Status = "Choose a Penumbra mod first.";
-            return;
-        }
-
-        var modPath = this.plugin.Penumbra.ResolveModPath(modDir);
-        if (string.IsNullOrWhiteSpace(modPath) || !Directory.Exists(modPath))
-        {
-            this.Status = $"Could not resolve mod path for '{modDir}'.";
-            return;
-        }
-
         this.audioMetadata.InvalidateCache();
-        var populated = 0;
-        foreach (var entry in this.plugin.Configuration.Playlist)
+        var found = 0;
+        foreach (var entry in playlist)
         {
             // Clear existing metadata so Populate always re-reads from SCD.
+            entry.Duration = string.Empty;
             entry.ScdPath = string.Empty;
             entry.DurationSeconds = 0;
             entry.SampleRate = 0;
@@ -915,18 +1006,29 @@ public sealed class XivAmpController
 
             this.audioMetadata.Populate(entry, modDir, this.plugin.Penumbra);
             if (entry.DurationSeconds > 0)
-                populated++;
+                found++;
         }
 
+        this.MarkActivePlaylistModified();
         this.plugin.Save();
-        var total = this.plugin.Configuration.Playlist.Count;
-        var withScd = this.plugin.Configuration.Playlist.Count(e => !string.IsNullOrWhiteSpace(e.ScdPath));
-        var withDuration = this.plugin.Configuration.Playlist.Count(e => e.DurationSeconds > 0);
-        this.Status = $"Scan done: {withScd}/{total} SCD found, {withDuration}/{total} with duration (+{populated} new).";
+        var missing = playlist.Count - found;
+        this.Status = $"Rescanned {playlist.Count} tracks: {found} found, {missing} missing ({this.audioMetadata.MetadataSourceDescription}).";
     }
 
     public void SetStatus(string status)
         => this.Status = status;
+
+    public void MarkActivePlaylistModified()
+    {
+        if (string.IsNullOrWhiteSpace(this.plugin.Configuration.ActivePlaylistPresetName)
+            || this.plugin.Configuration.ActivePlaylistPresetModified)
+        {
+            return;
+        }
+
+        this.plugin.Configuration.ActivePlaylistPresetModified = true;
+        this.plugin.Save();
+    }
 
     /// <summary>
     /// Fully release control over xivAMP's mod settings. Active playback redraws to restore
@@ -943,6 +1045,18 @@ public sealed class XivAmpController
         this.plugin.Save();
     }
 
+    private void ClearActivePlaylistPreset()
+    {
+        this.plugin.Configuration.ActivePlaylistPresetName = string.Empty;
+        this.plugin.Configuration.ActivePlaylistPresetModified = false;
+    }
+
+    private bool IsActivePlaylistPreset(string name)
+        => string.Equals(
+            this.plugin.Configuration.ActivePlaylistPresetName.Trim(),
+            name.Trim(),
+            StringComparison.OrdinalIgnoreCase);
+
     private void EnsureDataLoaded()
     {
         if (this.dataLoaded)
@@ -957,12 +1071,19 @@ public sealed class XivAmpController
         if (!groupsResult.Success || groupsResult.Value is null)
         {
             this.Status = groupsResult.Error;
-            this.groups = new Dictionary<string, string[]>();
+            this.groups = new Dictionary<string, PenumbraOptionGroup>();
             return;
         }
 
         this.groups = groupsResult.Value;
-        this.Status = this.groups.Count == 0 ? "Choose a Penumbra mod." : "Penumbra options loaded.";
+        var supportedGroups = this.groups.Values.Count(group => group.IsSingleSelection);
+        this.Status = this.groups.Count == 0
+            ? string.IsNullOrWhiteSpace(this.plugin.Configuration.SelectedModDirectory)
+                ? "Choose a Penumbra mod."
+                : "The selected mod has no option groups."
+            : supportedGroups == 0
+                ? "This mod has no single-selection music groups."
+                : $"Penumbra options loaded ({supportedGroups} music groups).";
 
         if (!string.IsNullOrWhiteSpace(this.plugin.Configuration.SelectedOptionGroup)
             && !this.groups.ContainsKey(this.plugin.Configuration.SelectedOptionGroup))
@@ -974,6 +1095,11 @@ public sealed class XivAmpController
             this.plugin.Save();
             this.Status = "Selected option group no longer exists.";
         }
+        else if (!string.IsNullOrWhiteSpace(this.plugin.Configuration.SelectedOptionGroup)
+                 && !this.groups[this.plugin.Configuration.SelectedOptionGroup].IsSingleSelection)
+        {
+            this.Status = "The selected group is not a single-selection music group.";
+        }
     }
 
     private bool HasActivePlayback()
@@ -984,7 +1110,7 @@ public sealed class XivAmpController
 
     private void ReleaseInactiveControl(string successStatus)
     {
-        this.emoteActive = false;
+        this.StopPlaybackEmotes();
         this.ClearAppliedState();
         this.plugin.Configuration.IsStopped = false;
 
@@ -999,23 +1125,22 @@ public sealed class XivAmpController
         this.Status = result.Success ? successStatus : result.Error;
     }
 
-    private void ResetActiveTrack(string successStatus, bool clearTemporaryAfterDefault, bool redraw = true)
+    private bool ResetActiveTrack(string successStatus, bool clearTemporaryAfterDefault, bool redraw = true)
     {
         // Releasing/clearing playback - the emote may fire again on the next play.
-        this.emoteActive = false;
+        this.StopPlaybackEmotes();
 
         var previousMod = this.plugin.Configuration.SelectedModDirectory;
         var previousGroup = !string.IsNullOrWhiteSpace(this.plugin.Configuration.LastAppliedOptionGroup)
             ? this.plugin.Configuration.LastAppliedOptionGroup
             : this.plugin.Configuration.SelectedOptionGroup;
         var defaultOption = this.DefaultOptionForGroup(previousGroup);
-        this.ClearAppliedState();
-
         var player = this.objectTable.LocalPlayer;
         if (player is null)
         {
+            this.ClearAppliedState();
             this.Status = successStatus;
-            return;
+            return true;
         }
 
         var appliedDefault = false;
@@ -1029,7 +1154,7 @@ public sealed class XivAmpController
                 if (!clear.Success)
                 {
                     this.Status = clear.Error;
-                    return;
+                    return false;
                 }
             }
 
@@ -1044,7 +1169,7 @@ public sealed class XivAmpController
             if (!defaultResult.Success)
             {
                 this.Status = defaultResult.Error;
-                return;
+                return false;
             }
 
             appliedDefault = true;
@@ -1052,25 +1177,33 @@ public sealed class XivAmpController
 
         if (appliedDefault && !clearTemporaryAfterDefault)
         {
+            this.ClearAppliedState();
             this.Status = successStatus;
-            return;
+            return true;
         }
 
         var result = this.plugin.Penumbra.ClearTemporaryPlayerSettings(
             (int)player.ObjectIndex,
             redraw);
+        if (result.Success)
+            this.ClearAppliedState();
+
         this.Status = result.Success ? successStatus : result.Error;
+        return result.Success;
     }
 
     private string DefaultOptionForGroup(string group)
-        => !string.IsNullOrWhiteSpace(group) && this.groups.TryGetValue(group, out var options) && options.Length > 0
-            ? options[0]
+        => !string.IsNullOrWhiteSpace(group)
+            && this.groups.TryGetValue(group, out var optionGroup)
+            && optionGroup.IsSingleSelection
+            && optionGroup.Options.Length > 0
+            ? optionGroup.Options[0]
             : string.Empty;
 
-    private void ApplyDefaultOption(bool preserveCurrentIndex, bool paused, string status)
+    private bool ApplyDefaultOption(bool preserveCurrentIndex, bool paused, string status)
     {
         // Playback is stopping/pausing - allow the emote to fire again on the next play.
-        this.emoteActive = false;
+        this.StopPlaybackEmotes();
 
         var currentEntry = this.CurrentEntry();
         var optionGroup = !string.IsNullOrWhiteSpace(currentEntry?.OptionGroup)
@@ -1080,7 +1213,7 @@ public sealed class XivAmpController
         if (player is null)
         {
             this.Status = "Local player is not available.";
-            return;
+            return false;
         }
 
         var defaultOption = this.DefaultOptionForGroup(optionGroup);
@@ -1100,7 +1233,7 @@ public sealed class XivAmpController
             if (!clear.Success)
             {
                 this.Status = clear.Error;
-                return;
+                return false;
             }
 
             result = this.plugin.Penumbra.ApplyTrack(
@@ -1115,7 +1248,7 @@ public sealed class XivAmpController
         if (!result.Success)
         {
             this.Status = result.Error;
-            return;
+            return false;
         }
 
         if (preserveCurrentIndex)
@@ -1137,6 +1270,18 @@ public sealed class XivAmpController
         this.plugin.Configuration.IsStopped = false;
         this.plugin.Save();
         this.Status = status;
+        return true;
+    }
+
+    private void StopPlaybackEmotes()
+    {
+        this.emoteActive = false;
+
+        var player = this.objectTable.LocalPlayer;
+        if (player is null)
+            return;
+
+        this.plugin.Emotes.TryStopAll(player.Address, out _);
     }
 
     private void ClearAppliedState()
@@ -1150,11 +1295,10 @@ public sealed class XivAmpController
 
     private void BuildPlaylistFromGroup(string group)
     {
-        if (!this.groups.TryGetValue(group, out var options))
-        {
-            this.Status = "Selected option group no longer exists.";
+        if (!this.TryGetMusicGroup(group, out var optionGroup))
             return;
-        }
+
+        var options = optionGroup.Options;
 
         this.shuffleHistory.Clear();
 
@@ -1190,7 +1334,7 @@ public sealed class XivAmpController
             this.audioMetadata.Populate(entry, this.plugin.Configuration.SelectedModDirectory, this.plugin.Penumbra);
 
         this.plugin.Configuration.CurrentIndex = this.plugin.Configuration.Playlist.Count > 0 ? 0 : -1;
-        this.Status = $"Loaded {this.plugin.Configuration.Playlist.Count} playlist entries.";
+        this.Status = $"Loaded {this.plugin.Configuration.Playlist.Count} playlist entries.{this.ConditionalGroupSuffix(group)}";
     }
 
     private bool ResetPreviousGroupIfNeeded(string targetGroup)
@@ -1285,8 +1429,9 @@ public sealed class XivAmpController
         {
             if (string.IsNullOrWhiteSpace(entry.OptionGroup)
                 || string.IsNullOrWhiteSpace(entry.OptionName)
-                || !this.groups.TryGetValue(entry.OptionGroup, out var options)
-                || !options.Contains(entry.OptionName, StringComparer.OrdinalIgnoreCase))
+                || !this.groups.TryGetValue(entry.OptionGroup, out var group)
+                || !group.IsSingleSelection
+                || !group.Options.Contains(entry.OptionName, StringComparer.OrdinalIgnoreCase))
             {
                 missing++;
             }
@@ -1294,6 +1439,28 @@ public sealed class XivAmpController
 
         return missing;
     }
+
+    private bool TryGetMusicGroup(string groupName, out PenumbraOptionGroup group)
+    {
+        this.EnsureDataLoaded();
+        group = default;
+        if (string.IsNullOrWhiteSpace(groupName) || !this.groups.TryGetValue(groupName, out group))
+        {
+            this.Status = "Choose an available option group first.";
+            return false;
+        }
+
+        if (group.IsSingleSelection)
+            return true;
+
+        this.Status = $"'{group.Name}' is a {group.Type} group; xivAMP music requires single selection.";
+        return false;
+    }
+
+    private string ConditionalGroupSuffix(string groupName)
+        => this.audioMetadata.HasConditions(groupName)
+            ? " Penumbra conditions may control whether some options apply."
+            : string.Empty;
 
     private string VisualSetModDirectory(VisualSet set)
         => !string.IsNullOrWhiteSpace(set.ModDirectory)

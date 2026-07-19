@@ -329,10 +329,7 @@ public sealed class PlaylistWindow : Window
 
         var elapsed = this.plugin.Configuration.EstimatedSeekOffsetSeconds
             + (DateTime.UtcNow - this.plugin.Configuration.LastAppliedAtUtc).TotalSeconds;
-        if (this.plugin.Configuration.RepeatEnabled)
-            elapsed %= duration;
-        else
-            elapsed = Math.Min(elapsed, duration);
+        elapsed = Math.Min(elapsed, duration);
 
         var time = TimeSpan.FromSeconds(Math.Max(0, elapsed));
         return time.TotalHours >= 1 ? time.ToString(@"h\:mm\:ss") : time.ToString(@"m\:ss");
@@ -585,7 +582,7 @@ public sealed class PlaylistWindow : Window
             this.controller.SetStatus("SEL is visual-only for now.");
 
         if (this.BottomButton("misc", origin + new Vector2(101, buttonY) * scale, new Vector2(22, 18) * scale))
-            this.controller.SetStatus("MISC is visual-only for now.");
+            this.controller.RescanPlaylistMetadata();
 
         if (this.BottomButton("list_opts", origin + new Vector2(baseSize.X - 45, buttonY) * scale, new Vector2(25, 18) * scale))
             this.plugin.OpenSettingsWindow();
@@ -751,13 +748,10 @@ public sealed class PlaylistWindow : Window
                 duration = 180;
 
             // Keep in sync with PlayerWindow.EstimatedElapsedSeconds: include the seek
-            // offset and only wrap around when repeat is on; otherwise clamp at track end.
+            // offset and clamp at the current track end until the controller advances.
             var elapsed = this.plugin.Configuration.EstimatedSeekOffsetSeconds
                 + (DateTime.UtcNow - this.plugin.Configuration.LastAppliedAtUtc).TotalSeconds;
-            if (this.plugin.Configuration.RepeatEnabled)
-                elapsed %= duration;
-            else
-                elapsed = Math.Min(elapsed, duration);
+            elapsed = Math.Min(elapsed, duration);
 
             var time = TimeSpan.FromSeconds(Math.Max(0, elapsed));
             var timerLabel = time.TotalHours >= 1
@@ -811,14 +805,13 @@ public sealed class PlaylistWindow : Window
 
         if (ImGui.IsWindowAppearing())
         {
+            this.controller.RefreshGroups();
             this.addFilter = string.Empty;
             this.addGroupFilter = string.Empty;
             this.checkedAddOptions.Clear();
             this.addScrollOffset = 0;
             this.addGroupScrollOffset = 0;
-            this.addGroup = string.IsNullOrWhiteSpace(this.plugin.Configuration.SelectedOptionGroup)
-                ? this.controller.Groups.Keys.OrderBy(key => key, StringComparer.OrdinalIgnoreCase).FirstOrDefault() ?? string.Empty
-                : this.plugin.Configuration.SelectedOptionGroup;
+            this.SelectDefaultAddGroup(preserveCurrent: false);
         }
 
         this.DrawColumnHeader(contentStart, groupWidth, "groups");
@@ -836,23 +829,37 @@ public sealed class PlaylistWindow : Window
         var listTop = filterY + ImGui.GetFrameHeight() + 6;
         var buttonRowY = contentBottom - 17;
         var listHeight = MathF.Max(60, buttonRowY - listTop - 8);
-        var groups = this.controller.Groups.Keys.Where(this.MatchesGroupFilter).OrderBy(key => key, StringComparer.OrdinalIgnoreCase).ToList();
+        var groups = this.controller.Groups.Values
+            .Where(group => group.IsSingleSelection && this.MatchesGroupFilter(group.Name))
+            .Select(group => group.Name)
+            .OrderBy(key => key, StringComparer.OrdinalIgnoreCase)
+            .ToList();
         this.DrawAddGroupList(contentStart + new Vector2(0, listTop - contentStart.Y), new Vector2(groupWidth, listHeight), groups, rowHeight);
 
-        if (string.IsNullOrWhiteSpace(this.addGroup) || !this.controller.Groups.TryGetValue(this.addGroup, out var options))
+        if (string.IsNullOrWhiteSpace(this.addGroup)
+            || !this.controller.Groups.TryGetValue(this.addGroup, out var optionGroup)
+            || !optionGroup.IsSingleSelection)
         {
             ImGui.SetCursorScreenPos(new Vector2(rightX, listTop));
-            ImGui.TextDisabled("Choose a Penumbra option group first.");
+            ImGui.TextDisabled("Choose a single-selection music group first.");
         }
         else
         {
-            this.DrawAddOptionsList(new Vector2(rightX, listTop), new Vector2(trackWidth, listHeight), options.Where(this.MatchesAddFilter).ToList(), rowHeight);
+            this.DrawAddOptionsList(
+                new Vector2(rightX, listTop),
+                new Vector2(trackWidth, listHeight),
+                optionGroup.Options.Where(this.MatchesAddFilter).ToList(),
+                rowHeight);
         }
 
         var buttonTotal = 80 + gap + 96 + gap + 112 + gap + 64;
         ImGui.SetCursorScreenPos(new Vector2(contentStart.X + MathF.Max(0, (contentWidth - buttonTotal) * 0.5f), buttonRowY));
         if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##refresh_tracks", "REFRESH", new Vector2(80, 15)))
+        {
             this.controller.RefreshGroups();
+            this.checkedAddOptions.Clear();
+            this.SelectDefaultAddGroup(preserveCurrent: true);
+        }
 
         SkinnedPanel.SameRow(gap);
         if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##add_group", "ADD GROUP", new Vector2(96, 15)))
@@ -870,6 +877,25 @@ public sealed class PlaylistWindow : Window
             this.plugin.AddTracksWindow.IsOpen = false;
 
         SkinnedPanel.EndWindowBody(this.plugin.CurrentSkin);
+    }
+
+    private void SelectDefaultAddGroup(bool preserveCurrent)
+    {
+        if (preserveCurrent
+            && !string.IsNullOrWhiteSpace(this.addGroup)
+            && this.controller.IsSupportedMusicGroup(this.addGroup))
+        {
+            return;
+        }
+
+        var selectedGroup = this.plugin.Configuration.SelectedOptionGroup;
+        this.addGroup = !string.IsNullOrWhiteSpace(selectedGroup) && this.controller.IsSupportedMusicGroup(selectedGroup)
+            ? selectedGroup
+            : this.controller.Groups.Values
+                .Where(group => group.IsSingleSelection)
+                .Select(group => group.Name)
+                .OrderBy(key => key, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault() ?? string.Empty;
     }
 
     private void DrawColumnHeader(Vector2 pos, float width, string label)
@@ -1358,6 +1384,7 @@ public sealed class PlaylistWindow : Window
             entry.DisplayName = string.Empty;
             this.renameBuffer = string.Empty;
             this.plugin.Save();
+            this.controller.MarkActivePlaylistModified();
         }
 
         SkinnedPanel.EndPopup(this.plugin.CurrentSkin);
@@ -1374,12 +1401,14 @@ public sealed class PlaylistWindow : Window
         {
             entry.VisualSetName = string.Empty;
             this.plugin.Save();
+            this.controller.MarkActivePlaylistModified();
         }
 
         if (ImGui.Selectable("VFX OFF (defaults)", XivAmpController.IsVisualSetDisabled(entry.VisualSetName)))
         {
             entry.VisualSetName = VisualSet.DisabledName;
             this.plugin.Save();
+            this.controller.MarkActivePlaylistModified();
         }
 
         ImGui.Separator();
@@ -1390,6 +1419,7 @@ public sealed class PlaylistWindow : Window
             {
                 entry.VisualSetName = set.Name;
                 this.plugin.Save();
+                this.controller.MarkActivePlaylistModified();
             }
 
             if (selected)
@@ -1404,6 +1434,7 @@ public sealed class PlaylistWindow : Window
         this.propertiesError = string.Empty;
         entry.DisplayName = this.renameBuffer.Trim();
         this.plugin.Save();
+        this.controller.MarkActivePlaylistModified();
         return true;
     }
 

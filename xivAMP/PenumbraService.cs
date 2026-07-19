@@ -123,31 +123,31 @@ public sealed class PenumbraService : IDisposable
         }
     }
 
-    public Result<IReadOnlyDictionary<string, string[]>> GetAvailableSettings(string modDirectory)
+    public Result<IReadOnlyDictionary<string, PenumbraOptionGroup>> GetAvailableSettings(string modDirectory)
     {
         if (!this.IsAvailable || this.getAvailableModSettings is null)
-            return Result<IReadOnlyDictionary<string, string[]>>.Fail("Penumbra is not available.");
+            return Result<IReadOnlyDictionary<string, PenumbraOptionGroup>>.Fail("Penumbra is not available.");
 
         if (string.IsNullOrWhiteSpace(modDirectory))
-            return Result<IReadOnlyDictionary<string, string[]>>.Ok(new Dictionary<string, string[]>());
+            return Result<IReadOnlyDictionary<string, PenumbraOptionGroup>>.Ok(new Dictionary<string, PenumbraOptionGroup>());
 
         try
         {
             var settings = this.getAvailableModSettings.Invoke(modDirectory, string.Empty);
             if (settings is null)
-                return Result<IReadOnlyDictionary<string, string[]>>.Fail("Penumbra could not find the selected mod.");
+                return Result<IReadOnlyDictionary<string, PenumbraOptionGroup>>.Fail("Penumbra could not find the selected mod.");
 
             var groups = settings.ToDictionary(
                 pair => pair.Key,
-                pair => pair.Value.Item1,
+                pair => new PenumbraOptionGroup(pair.Key, pair.Value.Item1, pair.Value.Item2),
                 StringComparer.OrdinalIgnoreCase);
 
-            return Result<IReadOnlyDictionary<string, string[]>>.Ok(groups);
+            return Result<IReadOnlyDictionary<string, PenumbraOptionGroup>>.Ok(groups);
         }
         catch (Exception ex)
         {
             this.log.Error(ex, "Could not read Penumbra options for {ModDirectory}.", modDirectory);
-            return Result<IReadOnlyDictionary<string, string[]>>.Fail($"Could not read Penumbra options: {ex.Message}");
+            return Result<IReadOnlyDictionary<string, PenumbraOptionGroup>>.Fail($"Could not read Penumbra options: {ex.Message}");
         }
     }
 

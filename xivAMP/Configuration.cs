@@ -11,6 +11,10 @@ public sealed class Configuration : IPluginConfiguration
 
     public string SelectedOptionGroup { get; set; } = string.Empty;
 
+    public string ActivePlaylistPresetName { get; set; } = string.Empty;
+
+    public bool ActivePlaylistPresetModified { get; set; }
+
     /// <summary>
     /// "Dual mod setup": when on, animations/emotes are sourced from a separate
     /// <see cref="AnimationModDirectory"/> instead of the music mod, so music and

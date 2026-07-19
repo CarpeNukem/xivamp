@@ -375,8 +375,11 @@ public sealed class PlayerWindow : Window
         {
             this.plugin.Configuration.RepeatEnabled = !this.plugin.Configuration.RepeatEnabled;
             this.plugin.Save();
-            this.controller.SetStatus(this.plugin.Configuration.RepeatEnabled ? "Repeat on." : "Repeat off.");
+            this.controller.SetStatus(this.plugin.Configuration.RepeatEnabled ? "Repeat playlist on." : "Repeat playlist off.");
         }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Repeat the playlist after the final track.");
     }
 
     private void DrawWindowButtons(Vector2 origin, float scale)
@@ -610,9 +613,7 @@ public sealed class PlayerWindow : Window
             return 0;
 
         var elapsed = this.plugin.Configuration.EstimatedSeekOffsetSeconds + (DateTime.UtcNow - this.plugin.Configuration.LastAppliedAtUtc).TotalSeconds;
-        if (duration > 0 && this.plugin.Configuration.RepeatEnabled)
-            elapsed %= duration;
-        else if (duration > 0)
+        if (duration > 0)
             elapsed = Math.Min(elapsed, duration);
 
         return Math.Max(0, elapsed);
@@ -728,10 +729,6 @@ public sealed class PlayerWindow : Window
             this.autoAdvancedOptionName = string.Empty;
             return;
         }
-
-        // Past the track end + gap: advance, unless repeat is on (let the SCD loop).
-        if (this.plugin.Configuration.RepeatEnabled)
-            return;
 
         var currentOption = PlaylistFormat.EntryKey(
             this.plugin.Configuration.LastAppliedOptionGroup,

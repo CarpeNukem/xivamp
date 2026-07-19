@@ -1,3 +1,5 @@
+using Penumbra.Api.Enums;
+
 namespace xivAMP;
 
 public readonly record struct PenumbraMod(string Directory, string Name)
@@ -5,6 +7,11 @@ public readonly record struct PenumbraMod(string Directory, string Name)
     public string Label => string.IsNullOrWhiteSpace(this.Name)
         ? this.Directory
         : $"{this.Name} ({this.Directory})";
+}
+
+public readonly record struct PenumbraOptionGroup(string Name, string[] Options, GroupType Type)
+{
+    public bool IsSingleSelection => this.Type == GroupType.Single;
 }
 
 /// <summary>
