@@ -20,7 +20,7 @@ public sealed class AddTracksWindow : Window
     private DateTime lastPositionSave;
 
     public AddTracksWindow(Plugin plugin)
-        : base("xivAMP Add Tracks###xivAMPAdd", ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoBackground)
+        : base("xivAMP Add Tracks###xivAMPAdd", ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoBackground)
     {
         this.plugin = plugin;
     }
@@ -36,22 +36,35 @@ public sealed class AddTracksWindow : Window
         var config = this.plugin.Configuration;
         var width = config.AddPopupWidth <= 0 ? DefaultSize.X : MathF.Max(MinSize.X, config.AddPopupWidth);
         var height = config.AddPopupHeight <= 0 ? DefaultSize.Y : MathF.Max(MinSize.Y, config.AddPopupHeight);
-        this.Size = new Vector2(width, height);
+        var windowSize = new Vector2(width, height);
+        this.Size = windowSize;
         this.SizeCondition = ImGuiCond.Always;
+
+        if (SkinnedPanel.TryGetWindowDragPosition("add_track", out var draggedPosition))
+        {
+            this.Position = ClampToWorkArea(draggedPosition, windowSize);
+            this.PositionCondition = ImGuiCond.Always;
+            return;
+        }
 
         if (!this.appliedInitialPosition)
         {
+            Vector2? initialPosition = null;
             if (config.HasAddPopupPosition)
             {
-                this.Position = new Vector2(config.AddPopupX, config.AddPopupY);
-                this.PositionCondition = ImGuiCond.Always;
+                initialPosition = new Vector2(config.AddPopupX, config.AddPopupY);
             }
             else if (config.HasPlayerWindowPosition)
             {
                 var scale = SkinHelper.SkinScale(config);
-                this.Position = new Vector2(
+                initialPosition = new Vector2(
                     config.PlayerWindowX + this.plugin.PlayerWindow.CurrentSize.X * scale + 16 * scale,
                     config.PlayerWindowY + 24 * scale);
+            }
+
+            if (initialPosition is { } position)
+            {
+                this.Position = ClampToWorkArea(position, windowSize);
                 this.PositionCondition = ImGuiCond.Always;
             }
 
@@ -72,7 +85,16 @@ public sealed class AddTracksWindow : Window
         try
         {
             this.plugin.PlaylistWindow.DrawAddWindowBody();
-            this.ThrottledSavePosition(ImGui.GetWindowPos());
+
+            // A saved position may no longer fit after changing resolution, display mode,
+            // UI scale, or monitor layout. Keep the complete window inside the game's
+            // visible work area so its custom title bar can always be reached.
+            var position = ImGui.GetWindowPos();
+            var clampedPosition = ClampToWorkArea(position, ImGui.GetWindowSize());
+            if (Vector2.DistanceSquared(position, clampedPosition) > 0.25f)
+                ImGui.SetWindowPos(clampedPosition);
+
+            this.ThrottledSavePosition(clampedPosition);
         }
         catch (Exception ex)
         {
@@ -99,5 +121,15 @@ public sealed class AddTracksWindow : Window
         config.AddPopupY = position.Y;
         this.plugin.Save();
         this.lastPositionSave = now;
+    }
+
+    private static Vector2 ClampToWorkArea(Vector2 position, Vector2 windowSize)
+    {
+        var viewport = ImGui.GetMainViewport();
+        var workPosition = viewport.WorkPos;
+        var workSize = viewport.WorkSize;
+        var maximum = workPosition + Vector2.Max(Vector2.Zero, workSize - windowSize);
+
+        return Vector2.Clamp(position, workPosition, maximum);
     }
 }

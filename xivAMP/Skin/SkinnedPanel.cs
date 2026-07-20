@@ -21,6 +21,8 @@ public static class SkinnedPanel
     private const float DefaultRowGap = 5;
     private const float DefaultSectionGap = 7;
     private static string resizingPopupId = string.Empty;
+    private static string draggingWindowId = string.Empty;
+    private static Vector2 windowDragOffset;
 
     // Last-frame geometry per resizable popup, so we can decide (before ImGui.Begin)
     // whether a mouse-down lands on the resize grip and must suppress window-move.
@@ -90,11 +92,32 @@ public static class SkinnedPanel
 
     public static void BeginWindowBody(WinampSkin skin, string id, Vector2 minSize, bool resizable, Action<Vector2>? onResize)
     {
+        HandleWindowDragStart(id);
         DrawChrome(skin);
         if (resizable)
             HandleResize(id, minSize, onResize);
 
         ImGui.SetCursorPos(ContentCursorPosition());
+    }
+
+    /// <summary>
+    /// Resolve the live position for a custom-titlebar drag. Window owners call this from
+    /// PreDraw so ImGui.Begin sees the new position before laying out any child panels.
+    /// </summary>
+    public static bool TryGetWindowDragPosition(string id, out Vector2 position)
+    {
+        position = default;
+        if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
+        {
+            draggingWindowId = string.Empty;
+            return false;
+        }
+
+        if (!string.Equals(draggingWindowId, id, StringComparison.Ordinal))
+            return false;
+
+        position = ImGui.GetIO().MousePos - windowDragOffset;
+        return true;
     }
 
     public static void EndWindowBody(WinampSkin skin)
@@ -587,6 +610,34 @@ public static class SkinnedPanel
 
         ImGui.SetWindowSize(next);
         onResize?.Invoke(next);
+    }
+
+    private static void HandleWindowDragStart(string id)
+    {
+        var mouseDown = ImGui.IsMouseDown(ImGuiMouseButton.Left);
+        if (!mouseDown)
+        {
+            if (string.Equals(draggingWindowId, id, StringComparison.Ordinal))
+                draggingWindowId = string.Empty;
+
+            return;
+        }
+
+        var position = ImGui.GetWindowPos();
+        var size = ImGui.GetWindowSize();
+        var mouse = ImGui.GetIO().MousePos;
+
+        if (!string.IsNullOrEmpty(draggingWindowId) || !ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+            return;
+
+        // These windows draw their own Winamp chrome and intentionally hide ImGui's title
+        // bar, so provide an explicit drag target. Leave the close-button area untouched.
+        var titleEnd = position + new Vector2(MathF.Max(0, size.X - 16), TitleHeight);
+        if (!IsInRect(mouse, position, titleEnd))
+            return;
+
+        draggingWindowId = id;
+        windowDragOffset = mouse - position;
     }
 
     private static float SnapToStep(float value, float step)

@@ -14,7 +14,7 @@ public sealed class SettingsWindow : Window
     private readonly SetupPopup panel;
 
     public SettingsWindow(Plugin plugin, SetupPopup panel)
-        : base("xivAMP Settings###xivAMPSettings", ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoBackground)
+        : base("xivAMP Settings###xivAMPSettings", ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoBackground)
     {
         this.plugin = plugin;
         this.panel = panel;
@@ -33,6 +33,14 @@ public sealed class SettingsWindow : Window
         this.Size = new Vector2(width, height);
         this.SizeCondition = ImGuiCond.Always;
 
+        if (SkinnedPanel.TryGetWindowDragPosition("settings", out var draggedPosition))
+        {
+            this.Position = draggedPosition;
+            this.PositionCondition = ImGuiCond.Always;
+            return;
+        }
+
+        this.PositionCondition = ImGuiCond.None;
         if (config.HasPlayerWindowPosition)
         {
             var scale = SkinHelper.SkinScale(config);

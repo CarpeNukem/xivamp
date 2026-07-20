@@ -333,7 +333,7 @@ public sealed class PlaylistWindow : Window
     {
         var colors = this.plugin.CurrentSkin.PlaylistColors;
         var playlist = this.plugin.Configuration.Playlist;
-        var rowHeight = MathF.Max(15 * scale, ImGui.GetTextLineHeight() + 2 * scale);
+        var rowHeight = PlaylistRowHeight(scale);
         var totalContentHeight = playlist.Count * rowHeight;
         var maxScroll = Math.Max(0, totalContentHeight - listSize.Y);
         this.scrollOffset = Math.Clamp(this.scrollOffset, 0, maxScroll);
@@ -366,6 +366,7 @@ public sealed class PlaylistWindow : Window
         ImGui.PushStyleColor(ImGuiCol.ChildBg, colors.Background);
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, Vector2.Zero);
         ImGui.BeginChild("playlist_rows", listSize, false, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
+        ImGui.SetWindowFontScale(scale);
 
         // Skip rows above the visible area.
         var firstVisible = Math.Max(0, (int)(this.scrollOffset / rowHeight));
@@ -465,7 +466,7 @@ public sealed class PlaylistWindow : Window
     private void DrawScrollbar(Vector2 origin, Vector2 baseSize, float scale)
     {
         var playlist = this.plugin.Configuration.Playlist;
-        var rowHeight = MathF.Max(15 * scale, ImGui.GetTextLineHeight() + 2 * scale);
+        var rowHeight = PlaylistRowHeight(scale);
         var listHeight = this.ListSize(baseSize).Y * scale;
         var totalContentHeight = playlist.Count * rowHeight;
         if (totalContentHeight <= listHeight)
@@ -525,6 +526,9 @@ public sealed class PlaylistWindow : Window
                 ImGui.GetColorU32(this.draggingScrollbar ? colors.Current : colors.Text));
         }
     }
+
+    private static float PlaylistRowHeight(float scale)
+        => MathF.Max(15 * scale, (ImGui.GetTextLineHeight() + 2) * scale);
 
     private void DrawRowText(Vector2 rowStart, float rowWidth, float rowHeight, string label, string durationLabel, bool nowPlaying, float scale)
     {

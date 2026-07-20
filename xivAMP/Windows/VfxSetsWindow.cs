@@ -14,7 +14,7 @@ public sealed class VfxSetsWindow : Window
     private readonly SetupPopup panel;
 
     public VfxSetsWindow(Plugin plugin, SetupPopup panel)
-        : base("xivAMP VFX Sets###xivAMPVfxSets", ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoBackground)
+        : base("xivAMP VFX Sets###xivAMPVfxSets", ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoBackground)
     {
         this.plugin = plugin;
         this.panel = panel;
@@ -33,6 +33,14 @@ public sealed class VfxSetsWindow : Window
         this.Size = new Vector2(width, height);
         this.SizeCondition = ImGuiCond.Always;
 
+        if (SkinnedPanel.TryGetWindowDragPosition("vfx_sets", out var draggedPosition))
+        {
+            this.Position = draggedPosition;
+            this.PositionCondition = ImGuiCond.Always;
+            return;
+        }
+
+        this.PositionCondition = ImGuiCond.None;
         if (config.HasPlayerWindowPosition)
         {
             var scale = SkinHelper.SkinScale(config);
