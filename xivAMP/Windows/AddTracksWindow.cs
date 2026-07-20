@@ -6,9 +6,9 @@ using xivAMP.Skin;
 namespace xivAMP.Windows;
 
 /// <summary>
-/// Persistent "add to playlist" window. Unlike a popup it stays open while you edit
-/// the playlist; it docks directly below the playlist window and is dismissed only by
-/// its own close button or the playlist's ADD button.
+/// Persistent, freely movable "add to playlist" window. Unlike a popup it stays open
+/// while you edit the playlist and is dismissed only by its own close button or the
+/// playlist's ADD button.
 /// </summary>
 public sealed class AddTracksWindow : Window
 {
@@ -16,6 +16,8 @@ public sealed class AddTracksWindow : Window
     private static readonly Vector2 DefaultSize = new(560, 330);
 
     private readonly Plugin plugin;
+    private bool appliedInitialPosition;
+    private DateTime lastPositionSave;
 
     public AddTracksWindow(Plugin plugin)
         : base("xivAMP Add Tracks###xivAMPAdd", ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoBackground)
@@ -37,10 +39,27 @@ public sealed class AddTracksWindow : Window
         this.Size = new Vector2(width, height);
         this.SizeCondition = ImGuiCond.Always;
 
-        if (config.HasPlayerWindowPosition)
+        if (!this.appliedInitialPosition)
         {
-            this.Position = this.plugin.PlaylistWindow.AddDockPosition(SkinHelper.SkinScale(config));
-            this.PositionCondition = ImGuiCond.Always;
+            if (config.HasAddPopupPosition)
+            {
+                this.Position = new Vector2(config.AddPopupX, config.AddPopupY);
+                this.PositionCondition = ImGuiCond.Always;
+            }
+            else if (config.HasPlayerWindowPosition)
+            {
+                var scale = SkinHelper.SkinScale(config);
+                this.Position = new Vector2(
+                    config.PlayerWindowX + this.plugin.PlayerWindow.CurrentSize.X * scale + 16 * scale,
+                    config.PlayerWindowY + 24 * scale);
+                this.PositionCondition = ImGuiCond.Always;
+            }
+
+            this.appliedInitialPosition = true;
+        }
+        else
+        {
+            this.PositionCondition = ImGuiCond.None;
         }
     }
 
@@ -53,10 +72,32 @@ public sealed class AddTracksWindow : Window
         try
         {
             this.plugin.PlaylistWindow.DrawAddWindowBody();
+            this.ThrottledSavePosition(ImGui.GetWindowPos());
         }
         catch (Exception ex)
         {
             Plugin.Log.Error(ex, "xivAMP add window draw failed.");
         }
+    }
+
+    private void ThrottledSavePosition(Vector2 position)
+    {
+        var config = this.plugin.Configuration;
+        if (config.HasAddPopupPosition
+            && Math.Abs(config.AddPopupX - position.X) < 0.5f
+            && Math.Abs(config.AddPopupY - position.Y) < 0.5f)
+        {
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        if ((now - this.lastPositionSave).TotalMilliseconds < 500 && ImGui.IsMouseDown(ImGuiMouseButton.Left))
+            return;
+
+        config.HasAddPopupPosition = true;
+        config.AddPopupX = position.X;
+        config.AddPopupY = position.Y;
+        this.plugin.Save();
+        this.lastPositionSave = now;
     }
 }

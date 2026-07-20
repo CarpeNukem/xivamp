@@ -55,7 +55,7 @@ xivAMP reads each option's `.scd` mapping from Penumbra 1.7's schema-v4 `meta.js
    - Under **MOD**, choose the Penumbra mod / option group that holds your songs.
    - Turn on **REDRAW** (so your character is redrawn after each change - required for a BGM swap to actually start) and **TEMP** (use Penumbra *temporary* settings so the mod isn't permanently altered).
    - Optionally **LOAD** a Winamp skin.
-5. **Build your playlist** - open the **Add** panel (the **ADD** button at the bottom-left of the playlist, or eject in the playlist footer). Pick a group on the left, then check/click options (tracks) on the right and use **ADD CHECKED** / **ADD GROUP**. The panel stays docked and open so you can keep adding; use the **filter** boxes to search.
+5. **Build your playlist** - open the **Add** window (the **ADD** button at the bottom-left of the playlist, or eject in the playlist footer). Pick a group on the left, then check/click options (tracks) on the right and use **ADD CHECKED** / **ADD GROUP**. The window stays open while you work, can be moved and resized independently, and provides separate **filter** boxes for groups and tracks.
 6. **Play** - double-click a track in the playlist, or press play on the main window. Use previous/next, shuffle, and repeat as usual. **Stop** returns to the silent "off" option (below).
 7. **Save your work** - in **Settings → PLAYLISTS** you can **SAVE** the current playlist as a named preset and **LOAD** it later. After editing a loaded preset, `*` and **unsaved changes** remain visible until you **SAVE** the update or **LOAD** the saved version again.
 
@@ -117,8 +117,9 @@ Both standard and RLE-compressed BMPs are supported, as are PNG versions of the 
 - **Main player** - play / pause / stop / previous / next, eject (opens Settings), shuffle, repeat, a volume slider (controls the in-game **BGM volume**), an estimated position/seek bar, a VISCOLOR-driven **spectrum analyzer** with falling peaks, and the time display.
 - **Window-shade (minimized) modes** for both the main window and the playlist - collapse to a single title bar, Winamp-style.
 - **Playlist** - add / remove / crop, drag-and-drop reordering, a footer with its own transport controls, and per-skin colors. Save and load named **playlist presets**.
-- **Add panel** - a persistent, dockable window (sits under the playlist) with separate filters for groups and options, so you can keep editing the playlist without it closing.
-- **Settings** - load/clear skins, toggle Penumbra temporary-settings and character redraw, set a **track gap** (extra hold time before auto-advancing), manage playlist presets, and choose the source mod/group.
+- **Add window** - a persistent, independently movable and resizable window with separate filters for groups and options, so you can keep editing the playlist without it closing.
+- **VFX sets** - build auto-saved combinations of Penumbra visual options with explicit inherit/specific/off emote behavior. Sets can be cloned, renamed, filtered, validated, or reset after confirmation.
+- **Settings** - tabbed controls for skins, playback behavior, mod sources, saved playlists, playlist-level VFX fallback, and emotes, with visible action feedback and confirmation before destructive source changes.
 
 ---
 

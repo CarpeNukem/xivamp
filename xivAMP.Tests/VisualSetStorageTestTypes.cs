@@ -23,6 +23,8 @@ namespace xivAMP
 
         public Dictionary<string, string> OptionSelections { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
+        public bool SuppressFallbackEmote { get; set; }
+
         public List<ModEmoteTrigger> Emotes { get; set; } = [];
     }
 }

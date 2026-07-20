@@ -127,15 +127,6 @@ public sealed class PlaylistWindow : Window
             : baseSize;
     }
 
-    /// <summary>Screen position just below the playlist window, where the Add panel docks.</summary>
-    public Vector2 AddDockPosition(float scale)
-    {
-        var config = this.plugin.Configuration;
-        var mainBottom = config.PlayerWindowY + this.plugin.PlayerWindow.CurrentSize.Y * scale;
-        var playlistBottom = mainBottom + this.CurrentSize().Y * scale;
-        return new Vector2(config.PlayerWindowX, playlistBottom);
-    }
-
     public override void Draw()
     {
         var scale = SkinHelper.SkinScale(this.plugin.Configuration);
@@ -1404,7 +1395,7 @@ public sealed class PlaylistWindow : Window
             this.controller.MarkActivePlaylistModified();
         }
 
-        if (ImGui.Selectable("VFX OFF (defaults)", XivAmpController.IsVisualSetDisabled(entry.VisualSetName)))
+        if (ImGui.Selectable("USE MOD DEFAULTS (NO VFX SET)", XivAmpController.IsVisualSetDisabled(entry.VisualSetName)))
         {
             entry.VisualSetName = VisualSet.DisabledName;
             this.plugin.Save();

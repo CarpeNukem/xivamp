@@ -5,6 +5,7 @@ namespace xivAMP.Services;
 
 internal sealed class VisualSetStorage
 {
+    private const int EditorNameLimit = 64;
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -38,6 +39,27 @@ internal sealed class VisualSetStorage
 
     public bool Exists(string name, string modDirectory)
         => this.Find(name, modDirectory) is not null;
+
+    public VisualSet Duplicate(VisualSet source)
+    {
+        var copy = CloneSet(source);
+        this.NormalizeSet(copy, null);
+        if (string.IsNullOrWhiteSpace(copy.Name))
+            throw new InvalidOperationException("Choose a named visual set to clone.");
+
+        var sourceName = copy.Name;
+        var copyNumber = 1;
+        do
+        {
+            var suffix = copyNumber == 1 ? " copy" : $" copy ({copyNumber})";
+            copy.Name = WithSuffix(sourceName, suffix, EditorNameLimit);
+            copyNumber++;
+        }
+        while (this.Exists(copy.Name, copy.ModDirectory));
+
+        this.Save(copy);
+        return copy;
+    }
 
     public void Save(VisualSet set, string? originalName = null)
     {
@@ -259,6 +281,16 @@ internal sealed class VisualSetStorage
         }
 
         return path;
+    }
+
+    private static string WithSuffix(string name, string suffix, int maxLength)
+    {
+        var maximumBaseLength = Math.Max(1, maxLength - suffix.Length);
+        var baseName = name.Trim();
+        if (baseName.Length > maximumBaseLength)
+            baseName = baseName[..maximumBaseLength].TrimEnd();
+
+        return $"{baseName}{suffix}";
     }
 
     private string ScopeDirectory(string modDirectory)

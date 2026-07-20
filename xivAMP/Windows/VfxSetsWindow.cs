@@ -7,7 +7,8 @@ namespace xivAMP.Windows;
 
 public sealed class VfxSetsWindow : Window
 {
-    private static readonly Vector2 MinSize = new(520, 360);
+    private static readonly Vector2 MinSize = new(520, 440);
+    private const float NavigationHeight = 26;
 
     private readonly Plugin plugin;
     private readonly SetupPopup panel;
@@ -36,8 +37,8 @@ public sealed class VfxSetsWindow : Window
         {
             var scale = SkinHelper.SkinScale(config);
             this.Position = new Vector2(
-                config.PlayerWindowX + this.plugin.PlayerWindow.CurrentSize.X * scale + 24 * scale,
-                config.PlayerWindowY + 24 * scale);
+                config.PlayerWindowX + this.plugin.PlayerWindow.CurrentSize.X * scale + 8 * scale,
+                config.PlayerWindowY);
             this.PositionCondition = ImGuiCond.FirstUseEver;
         }
     }
@@ -61,12 +62,50 @@ public sealed class VfxSetsWindow : Window
                 this.IsOpen = false;
 
             var bodyTop = SkinnedPanel.ContentCursorScreenPosition(this.plugin.CurrentSkin) + new Vector2(0, 16);
-            var bodyWidth = SkinnedPanel.ContentWidth(this.plugin.CurrentSkin);
-            var bodyHeight = MathF.Max(48, SkinnedPanel.ContentBottomY(this.plugin.CurrentSkin) - bodyTop.Y);
+            var availableWidth = SkinnedPanel.ContentWidth(this.plugin.CurrentSkin);
+            var scrollbarGutter = MathF.Ceiling(ImGui.GetStyle().ScrollbarSize);
+            var columnWidth = MathF.Min(
+                SetupPopup.VfxColumnTargetWidth,
+                MathF.Max(1, availableWidth - scrollbarGutter));
+            SkinnedPanel.CenterNextItem(this.plugin.CurrentSkin, columnWidth);
+            var columnLeft = ImGui.GetCursorScreenPos().X;
+            var childWidth = MathF.Min(availableWidth, columnWidth + scrollbarGutter);
+            bodyTop.X = columnLeft;
+            this.panel.ConfigureVfxLayout(columnLeft, columnWidth);
+            var contentBottom = SkinnedPanel.ContentBottomY(this.plugin.CurrentSkin);
+
             ImGui.SetCursorScreenPos(bodyTop);
-            ImGui.BeginChild("##vfx_sets_body", new Vector2(bodyWidth, bodyHeight));
-            this.panel.DrawVfxSets();
+            if (SkinnedPanel.Button(
+                    this.plugin.CurrentSkin,
+                    "##back_to_settings",
+                    "< SETTINGS",
+                    new Vector2(96, 20)))
+            {
+                this.plugin.SettingsWindow.IsOpen = true;
+                this.IsOpen = false;
+            }
+
+            var scrollTop = bodyTop + new Vector2(0, NavigationHeight);
+            var reservedHeight = NavigationHeight + WindowStatusFooter.ReservedHeight;
+            var availableHeight = MathF.Max(48 + reservedHeight, contentBottom - bodyTop.Y);
+            var bodyHeight = MathF.Max(48, availableHeight - reservedHeight);
+            ImGui.SetCursorScreenPos(scrollTop);
+            ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
+            var drawBody = ImGui.BeginChild(
+                "##vfx_sets_body",
+                new Vector2(childWidth, bodyHeight),
+                false,
+                ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
+            ImGui.PopStyleVar();
+            if (drawBody)
+                this.panel.DrawVfxSets();
             ImGui.EndChild();
+            WindowStatusFooter.Draw(
+                this.plugin.CurrentSkin,
+                "##vfx_sets_status",
+                this.plugin.Controller.Notice,
+                scrollTop + new Vector2(0, bodyHeight + WindowStatusFooter.Gap),
+                columnWidth);
             SkinnedPanel.EndWindowBody(this.plugin.CurrentSkin);
         }
         catch (Exception ex)

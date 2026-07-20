@@ -13,17 +13,19 @@ namespace xivAMP.Windows;
 public sealed class SetupPopup : IDisposable
 {
     private const string SkinMuseumUrl = "https://skins.webamp.org/";
-    private const float ButtonHeight = 15;
+    private const float ButtonHeight = 20;
     private const float RowGap = 5;
-    private const float SetupColumnTargetWidth = 310;
-    private const float VfxColumnTargetWidth = 460;
-    private static readonly Vector2 PresetConfirmSize = new(330, 130);
+    internal const float SetupColumnTargetWidth = 460;
+    internal const float VfxColumnTargetWidth = 460;
+    private static readonly Vector2 PresetConfirmSize = new(420, 160);
+    private static readonly Vector2 SourceConfirmSize = new(440, 210);
+    private static readonly Vector2 VisualSetConfirmSize = new(430, 170);
 
     private readonly Plugin plugin;
     private readonly XivAmpController controller;
     private readonly FileDialogManager fileDialogManager;
-    private ContactLogo? discordLogo;
     private ContactLogo? nRootLogo;
+    private ContactLogo? koFiLogo;
     private bool contactLogosLoaded;
     private string modFilter = string.Empty;
     private string animationModFilter = string.Empty;
@@ -31,13 +33,25 @@ public sealed class SetupPopup : IDisposable
     private string presetNameBuffer = string.Empty;
     private string renamePresetBuffer = string.Empty;
     private string pendingPresetName = string.Empty;
+    private string pendingLoadPresetName = string.Empty;
+    private SettingsPage settingsPage = SettingsPage.Sources;
+    private PendingSourceChange? pendingSourceChange;
+    private bool openSourceChangeConfirmation;
     private string changedItemsModDir = string.Empty;
     private IReadOnlyList<ChangedItem> changedItems = Array.Empty<ChangedItem>();
     private string changedItemsError = string.Empty;
     private string selectedVisualSetName = string.Empty;
     private string visualSetNameBuffer = string.Empty;
+    private string visualOptionFilter = string.Empty;
+    private string pendingResetVisualSetName = string.Empty;
+    private string pendingDeleteVisualSetName = string.Empty;
     private bool creatingVisualSet;
     private bool focusVisualSetName;
+    private bool showOnlyOverriddenVisualGroups;
+    private float setupColumnLeft = float.NaN;
+    private float setupColumnWidth;
+    private float vfxColumnLeft = float.NaN;
+    private float vfxColumnWidth;
     private string visualGroupsModDir = string.Empty;
     private IReadOnlyDictionary<string, PenumbraOptionGroup> visualGroups = new Dictionary<string, PenumbraOptionGroup>();
     private string visualGroupsError = string.Empty;
@@ -51,127 +65,50 @@ public sealed class SetupPopup : IDisposable
 
     public void DrawSettings()
     {
-        ImGui.Dummy(new Vector2(1, 10));
-
         var columnWidth = this.BeginSetupColumn();
-        this.Section("skin", columnWidth);
-
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##load_skin", "LOAD", new Vector2(54, ButtonHeight)))
-            this.fileDialogManager.OpenFileDialog("Choose Winamp skin", "Winamp skin{.wsz},.*", this.OnSkinSelected);
-
-        SkinnedPanel.SameRow(RowGap);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##clear_skin", "CLEAR", new Vector2(62, ButtonHeight)))
+        switch (this.settingsPage)
         {
-            this.plugin.Configuration.SelectedSkinPath = string.Empty;
-            this.plugin.Save();
-            this.plugin.LoadConfiguredSkin();
+            case SettingsPage.General:
+                this.DrawGeneralSettings(columnWidth);
+                break;
+            case SettingsPage.Playback:
+                this.DrawPlaybackSettings(columnWidth);
+                break;
+            case SettingsPage.Sources:
+                this.DrawSourcesSettings(columnWidth);
+                break;
+            case SettingsPage.PlaylistVfx:
+                this.DrawPlaylistVfxSettings(columnWidth);
+                break;
         }
 
-        SkinnedPanel.SameRow(RowGap);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##browse_skins", "BROWSE SKINS", new Vector2(104, ButtonHeight)))
-            Dalamud.Utility.Util.OpenLink(SkinMuseumUrl);
+        this.DrawSourceChangeConfirmation();
+    }
 
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(SkinMuseumUrl);
+    public void DrawSettingsNavigation()
+    {
+        var columnWidth = this.BeginSetupColumn();
+        this.DrawSettingsTabs(columnWidth);
+    }
 
-        this.BeginSetupColumn();
-        this.Section("options", columnWidth);
-        if (this.ToggleButton("TEMP", this.plugin.Configuration.UseTemporarySettings, new Vector2(56, ButtonHeight)))
-        {
-            this.plugin.Configuration.UseTemporarySettings = !this.plugin.Configuration.UseTemporarySettings;
-            this.plugin.Save();
-        }
+    public string SettingsScrollId => $"##settings_body_{(int)this.settingsPage}";
 
-        SkinnedPanel.SameRow(RowGap);
-        if (this.ToggleButton("REDRAW", this.plugin.Configuration.RedrawAfterApply, new Vector2(70, ButtonHeight)))
-        {
-            this.plugin.Configuration.RedrawAfterApply = !this.plugin.Configuration.RedrawAfterApply;
-            this.plugin.Save();
-        }
+    public void ConfigureSettingsLayout(float left, float width)
+    {
+        this.setupColumnLeft = left;
+        this.setupColumnWidth = MathF.Max(1, width);
+    }
 
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Redraw character after applying a track.\nRequired for visual changes to appear.");
-
-        SkinnedPanel.SameRow(RowGap);
-        if (this.ToggleButton("KEEP UI", this.plugin.Configuration.KeepUiWhenHudHidden, new Vector2(78, ButtonHeight)))
-        {
-            this.plugin.Configuration.KeepUiWhenHudHidden = !this.plugin.Configuration.KeepUiWhenHudHidden;
-            this.plugin.Save();
-            this.plugin.ApplyUiHidePreference();
-        }
-
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Keep the xivAMP windows visible when the game UI/HUD is hidden\n(e.g. the hide-HUD hotkey or screenshot mode).");
-
-        // Double-size (2x) toggle: render the player/playlist at 2x with pixel-crisp,
-        // nearest-neighbor pre-scaled skin sheets (reloads the skin to rebuild the textures).
-        SkinnedPanel.SameRow(RowGap);
-        var doubleSize = this.plugin.Configuration.SkinScale >= 1.5f;
-        if (this.ToggleButton("DOUBLE", doubleSize, new Vector2(74, ButtonHeight)))
-        {
-            this.plugin.Configuration.SkinScale = doubleSize ? 1.0f : 2.0f;
-            this.plugin.Save();
-            this.plugin.LoadConfiguredSkin();
-        }
-
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Render xivAMP at double size (2x), kept pixel-crisp.");
-
-        // Extra time a track is held past its end before auto-advancing, so the next
-        // track's Penumbra/Mare (or analog lol... no Mare except original Mare!.. I miss it :c..) sync lands without cutting this one short.
-        this.BeginSetupColumn();
-        var gap = (float)this.plugin.Configuration.TrackGapSeconds;
-        ImGui.SetNextItemWidth(120);
-        if (ImGui.SliderFloat("##trackgap", ref gap, 0f, 10f, "%.1fs"))
-        {
-            this.plugin.Configuration.TrackGapSeconds = Math.Clamp(gap, 0f, 10f);
-            this.plugin.Save();
-        }
-
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Extra time to hold a track past its end before auto-advancing,\nso the next track has time to sync before it plays.");
-
-        SkinnedPanel.SameRow(RowGap);
-        ImGui.TextDisabled("Pause between tracks for sync");
-
-        this.DrawPresetControls(columnWidth);
-        this.BeginSetupColumn();
-        this.Section("mod", columnWidth);
-
-        var dual = this.plugin.Configuration.DualSourceMode;
-        this.BeginSetupColumn();
-        if (this.ToggleButton("DUAL MOD SETUP", dual, new Vector2(columnWidth, ButtonHeight)))
-        {
-            this.controller.SetDualSourceMode(!dual);
-            this.ResetVisualSetEditor();
-        }
-
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Take music from one mod and animations from another.\nAdds a second mod selector for the animation source.");
-
-        if (dual)
-        {
-            this.BeginSetupColumn();
-            ImGui.TextDisabled("music mod");
-        }
-
-        this.DrawModCombo(columnWidth);
-
-        if (dual)
-        {
-            this.BeginSetupColumn();
-            ImGui.TextDisabled("animation mod");
-            this.DrawAnimationModCombo(columnWidth);
-        }
-
-        this.DrawVfxSettings(columnWidth);
-        this.DrawChangedItems(columnWidth);
-        this.DrawContacts(columnWidth);
+    public void ConfigureVfxLayout(float left, float width)
+    {
+        this.vfxColumnLeft = left;
+        this.vfxColumnWidth = MathF.Max(1, width);
     }
 
     public void DrawVfxSets()
     {
-        ImGui.Dummy(new Vector2(1, 10));
+        var cursor = ImGui.GetCursorScreenPos();
+        ImGui.SetCursorScreenPos(cursor + new Vector2(0, 7));
 
         var columnWidth = this.BeginVfxColumn();
         this.DrawVisualSetLibrary(columnWidth);
@@ -179,15 +116,311 @@ public sealed class SetupPopup : IDisposable
 
     public void Dispose()
     {
-        this.discordLogo?.Dispose();
         this.nRootLogo?.Dispose();
+        this.koFiLogo?.Dispose();
     }
 
     private float BeginSetupColumn()
-        => SkinnedPanel.CenterContentColumn(this.plugin.CurrentSkin, SetupColumnTargetWidth);
+    {
+        if (!float.IsNaN(this.setupColumnLeft) && this.setupColumnWidth > 0)
+        {
+            var cursor = ImGui.GetCursorScreenPos();
+            ImGui.SetCursorScreenPos(new Vector2(this.setupColumnLeft, cursor.Y));
+            return this.setupColumnWidth;
+        }
+
+        var columnWidth = MathF.Min(SetupColumnTargetWidth, MathF.Max(1, ImGui.GetContentRegionAvail().X));
+        CenterCurrentContent(columnWidth);
+        return columnWidth;
+    }
+
+    private void DrawSettingsTabs(float columnWidth)
+    {
+        string[] labels = ["GENERAL", "PLAYBACK", "SOURCES", "PLAYLIST/VFX"];
+        var availableWidth = MathF.Max(4, columnWidth - (RowGap * 3));
+        var preferredWidths = labels.Select(label => ImGui.CalcTextSize(label).X + 16).ToArray();
+        var preferredTotal = preferredWidths.Sum();
+        var extraPerTab = MathF.Max(0, availableWidth - preferredTotal) / labels.Length;
+        var scale = preferredTotal > availableWidth ? availableWidth / preferredTotal : 1;
+        var tabWidths = preferredWidths.Select(width => (width * scale) + extraPerTab).ToArray();
+        tabWidths[^1] = availableWidth - tabWidths.Take(tabWidths.Length - 1).Sum();
+
+        this.DrawSettingsTab("##settings_general", labels[0], SettingsPage.General, tabWidths[0]);
+        SkinnedPanel.SameRow(RowGap);
+        this.DrawSettingsTab("##settings_playback", labels[1], SettingsPage.Playback, tabWidths[1]);
+        SkinnedPanel.SameRow(RowGap);
+        this.DrawSettingsTab("##settings_sources", labels[2], SettingsPage.Sources, tabWidths[2]);
+        SkinnedPanel.SameRow(RowGap);
+        this.DrawSettingsTab("##settings_playlist_vfx", labels[3], SettingsPage.PlaylistVfx, tabWidths[3]);
+    }
+
+    private void DrawSettingsTab(string id, string label, SettingsPage page, float width)
+    {
+        if (SkinnedPanel.Button(
+                this.plugin.CurrentSkin,
+                id,
+                label,
+                new Vector2(width, ButtonHeight),
+                this.settingsPage == page))
+        {
+            this.settingsPage = page;
+        }
+    }
+
+    private void DrawGeneralSettings(float columnWidth)
+    {
+        this.Section("skin", columnWidth);
+        this.BeginSetupColumn();
+        var skinName = string.IsNullOrWhiteSpace(this.plugin.Configuration.SelectedSkinPath)
+            ? "Built-in default"
+            : Path.GetFileNameWithoutExtension(this.plugin.Configuration.SelectedSkinPath);
+        ImGui.TextUnformatted(skinName);
+        if (ImGui.IsItemHovered() && !string.IsNullOrWhiteSpace(this.plugin.Configuration.SelectedSkinPath))
+            ImGui.SetTooltip(this.plugin.Configuration.SelectedSkinPath);
+
+        this.BeginSetupColumn();
+        var skinActionWidth = (columnWidth - (RowGap * 2)) / 3;
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##load_skin", "LOAD SKIN", new Vector2(skinActionWidth, ButtonHeight)))
+            this.fileDialogManager.OpenFileDialog("Choose Winamp skin", "Winamp skin{.wsz},.*", this.OnSkinSelected);
+
+        SkinnedPanel.SameRow(RowGap);
+        var usingCustomSkin = !string.IsNullOrWhiteSpace(this.plugin.Configuration.SelectedSkinPath);
+        ImGui.BeginDisabled(!usingCustomSkin);
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##clear_skin", "USE DEFAULT", new Vector2(skinActionWidth, ButtonHeight)))
+        {
+            this.plugin.Configuration.SelectedSkinPath = string.Empty;
+            this.plugin.Save();
+            this.plugin.LoadConfiguredSkin();
+            this.controller.SetStatus("Restored the built-in skin.", StatusNoticeSeverity.Success);
+        }
+
+        ImGui.EndDisabled();
+        SkinnedPanel.SameRow(RowGap);
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##browse_skins", "BROWSE SKINS", new Vector2(skinActionWidth, ButtonHeight)))
+            Dalamud.Utility.Util.OpenLink(SkinMuseumUrl);
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(SkinMuseumUrl);
+
+        this.Section("interface", columnWidth);
+        if (this.DrawFullWidthToggle(
+                "##keep_ui",
+                "KEEP WINDOWS VISIBLE WITH HUD HIDDEN",
+                this.plugin.Configuration.KeepUiWhenHudHidden,
+                columnWidth,
+                "Keep xivAMP visible when the game HUD is hidden, including screenshot mode."))
+        {
+            this.plugin.Configuration.KeepUiWhenHudHidden = !this.plugin.Configuration.KeepUiWhenHudHidden;
+            this.plugin.Save();
+            this.plugin.ApplyUiHidePreference();
+            this.controller.SetStatus(
+                this.plugin.Configuration.KeepUiWhenHudHidden
+                    ? "xivAMP will stay visible when the HUD is hidden."
+                    : "xivAMP will hide with the game HUD.");
+        }
+
+        var doubleSize = this.plugin.Configuration.SkinScale >= 1.5f;
+        if (this.DrawFullWidthToggle(
+                "##double_player_size",
+                "DOUBLE PLAYER AND PLAYLIST SIZE",
+                doubleSize,
+                columnWidth,
+                "Render the player and playlist at a pixel-crisp 2x size."))
+        {
+            this.plugin.Configuration.SkinScale = doubleSize ? 1.0f : 2.0f;
+            this.plugin.Save();
+            this.plugin.LoadConfiguredSkin();
+            this.controller.SetStatus(doubleSize ? "Player size restored to 1x." : "Player size changed to 2x.");
+        }
+    }
+
+    public void DrawSettingsFooter(Vector2 position, float width)
+    {
+        this.EnsureContactLogosLoaded();
+
+        if (WindowStatusFooter.IsVisible(this.controller.Notice))
+        {
+            WindowStatusFooter.Draw(
+                this.plugin.CurrentSkin,
+                "##settings_status",
+                this.controller.Notice,
+                position,
+                width);
+            return;
+        }
+
+        var nRootSize = this.nRootLogo?.Size ?? Vector2.Zero;
+        var koFiSize = this.koFiLogo?.Size ?? Vector2.Zero;
+        var hasBoth = this.nRootLogo is not null && this.koFiLogo is not null;
+        var brandWidth = nRootSize.X + koFiSize.X + (hasBoth ? RowGap : 0);
+
+        var drawList = ImGui.GetWindowDrawList();
+        drawList.AddLine(position, position + new Vector2(width, 0), ImGui.GetColorU32(this.plugin.CurrentSkin.GenColors.Divider));
+        if (brandWidth <= 0)
+            return;
+
+        var brandLeft = position.X + width - brandWidth;
+        if (this.nRootLogo is not null)
+        {
+            var nRootPosition = new Vector2(
+                brandLeft,
+                position.Y + MathF.Max(0, (WindowStatusFooter.Height - nRootSize.Y) * 0.5f));
+            this.DrawContactLogo(
+                "##settings_nroot",
+                this.nRootLogo,
+                nRootPosition,
+                Plugin.DiscordUrl,
+                "Join the //n_root Discord");
+        }
+
+        if (this.koFiLogo is not null)
+        {
+            var koFiPosition = new Vector2(
+                position.X + width - koFiSize.X,
+                position.Y + MathF.Max(0, (WindowStatusFooter.Height - koFiSize.Y) * 0.5f));
+            this.DrawContactLogo(
+                "##settings_kofi",
+                this.koFiLogo,
+                koFiPosition,
+                Plugin.KoFiUrl,
+                "Support CarpeNukem on Ko-fi");
+        }
+    }
+
+    private void DrawPlaybackSettings(float columnWidth)
+    {
+        this.Section("applying tracks", columnWidth);
+        if (this.DrawFullWidthToggle(
+                "##temporary_settings",
+                "USE TEMPORARY PENUMBRA SETTINGS",
+                this.plugin.Configuration.UseTemporarySettings,
+                columnWidth,
+                "Recommended. xivAMP's changes are released cleanly without rewriting your saved Penumbra settings."))
+        {
+            this.plugin.Configuration.UseTemporarySettings = !this.plugin.Configuration.UseTemporarySettings;
+            this.plugin.Save();
+            this.controller.SetStatus(
+                this.plugin.Configuration.UseTemporarySettings
+                    ? "Temporary Penumbra settings enabled."
+                    : "Persistent Penumbra settings enabled.",
+                this.plugin.Configuration.UseTemporarySettings ? StatusNoticeSeverity.Success : StatusNoticeSeverity.Warning);
+        }
+
+        if (this.DrawFullWidthToggle(
+                "##redraw_after_apply",
+                "REDRAW AFTER TRACK CHANGES",
+                this.plugin.Configuration.RedrawAfterApply,
+                columnWidth,
+                "Recommended when the mod includes visual changes. Redraws your character after each applied track."))
+        {
+            this.plugin.Configuration.RedrawAfterApply = !this.plugin.Configuration.RedrawAfterApply;
+            this.plugin.Save();
+            this.controller.SetStatus(
+                this.plugin.Configuration.RedrawAfterApply
+                    ? "Character redraw enabled."
+                    : "Character redraw disabled; some visual changes may not appear.",
+                this.plugin.Configuration.RedrawAfterApply ? StatusNoticeSeverity.Success : StatusNoticeSeverity.Warning);
+        }
+
+        this.Section("track timing", columnWidth);
+        this.BeginSetupColumn();
+        ImGui.TextUnformatted("Delay before the next track");
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Holds the current track after its estimated end so Penumbra or sync tools have time to receive the next change.");
+
+        this.BeginSetupColumn();
+        var gap = (float)this.plugin.Configuration.TrackGapSeconds;
+        ImGui.SetNextItemWidth(columnWidth);
+        if (ImGui.SliderFloat("##trackgap", ref gap, 0f, 10f, "%.1f seconds"))
+        {
+            this.plugin.Configuration.TrackGapSeconds = Math.Clamp(gap, 0f, 10f);
+            this.plugin.Save();
+        }
+    }
+
+    private void DrawSourcesSettings(float columnWidth)
+    {
+        this.Section("mod sources", columnWidth);
+        var dual = this.plugin.Configuration.DualSourceMode;
+        if (this.DrawFullWidthToggle(
+                "##dual_source_mode",
+                "USE A SEPARATE VFX / ANIMATION MOD",
+                dual,
+                columnWidth,
+                "Music comes from the first mod. VFX, animation options and emotes come from the second."))
+        {
+            this.RequestDualSourceModeChange(!dual);
+        }
+
+        this.BeginSetupColumn();
+        ImGui.TextUnformatted("Music mod");
+        this.DrawModCombo(columnWidth);
+
+        if (dual)
+        {
+            this.BeginSetupColumn();
+            ImGui.TextUnformatted("VFX, animation and emote mod");
+            this.DrawAnimationModCombo(columnWidth);
+        }
+        else
+        {
+            this.BeginSetupColumn();
+            ImGui.TextDisabled("VFX, animation options and emotes use the music mod.");
+        }
+
+        this.BeginSetupColumn();
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##continue_playlist_vfx", "PLAYLIST & VFX SETTINGS", new Vector2(186, ButtonHeight)))
+            this.settingsPage = SettingsPage.PlaylistVfx;
+    }
+
+    private void DrawPlaylistVfxSettings(float columnWidth)
+    {
+        if (string.IsNullOrWhiteSpace(this.plugin.Configuration.SelectedModDirectory))
+        {
+            this.Section("playlist and vfx", columnWidth);
+            this.BeginSetupColumn();
+            ImGui.TextWrapped("Choose a music mod before configuring saved playlists or VFX behavior.");
+            this.BeginSetupColumn();
+            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##choose_source_first", "CHOOSE A MOD", new Vector2(112, ButtonHeight)))
+                this.settingsPage = SettingsPage.Sources;
+
+            return;
+        }
+
+        this.DrawPresetControls(columnWidth);
+        this.DrawVfxSettings(columnWidth);
+        this.DrawChangedItems(columnWidth);
+    }
+
+    private bool DrawFullWidthToggle(
+        string id,
+        string label,
+        bool enabled,
+        float columnWidth,
+        string tooltip)
+    {
+        this.BeginSetupColumn();
+        var clicked = SkinnedPanel.Button(
+            this.plugin.CurrentSkin,
+            id,
+            label,
+            new Vector2(columnWidth, ButtonHeight),
+            enabled);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip($"{tooltip}\n\nCurrently {(enabled ? "on" : "off")}.");
+
+        return clicked;
+    }
 
     private float BeginVfxColumn()
     {
+        if (!float.IsNaN(this.vfxColumnLeft) && this.vfxColumnWidth > 0)
+        {
+            var cursor = ImGui.GetCursorScreenPos();
+            ImGui.SetCursorScreenPos(new Vector2(this.vfxColumnLeft, cursor.Y));
+            return this.vfxColumnWidth;
+        }
+
         var columnWidth = MathF.Min(VfxColumnTargetWidth, MathF.Max(1, ImGui.GetContentRegionAvail().X));
         CenterCurrentContent(columnWidth);
         return columnWidth;
@@ -195,6 +428,15 @@ public sealed class SetupPopup : IDisposable
 
     private void BeginVfxColumn(float columnWidth)
     {
+        if (!float.IsNaN(this.vfxColumnLeft) && this.vfxColumnWidth > 0)
+        {
+            var configuredWidth = MathF.Min(columnWidth, this.vfxColumnWidth);
+            var cursor = ImGui.GetCursorScreenPos();
+            var left = this.vfxColumnLeft + MathF.Max(0, (this.vfxColumnWidth - configuredWidth) * 0.5f);
+            ImGui.SetCursorScreenPos(new Vector2(left, cursor.Y));
+            return;
+        }
+
         var width = MathF.Min(columnWidth, MathF.Max(1, ImGui.GetContentRegionAvail().X));
         CenterCurrentContent(width);
     }
@@ -206,29 +448,10 @@ public sealed class SetupPopup : IDisposable
         ImGui.SetCursorScreenPos(new Vector2(cursor.X + MathF.Max(0, (available - width) * 0.5f), cursor.Y));
     }
 
-    private static void LinkText(string text, string url)
-    {
-        var color = new Vector4(0.45f, 0.62f, 1.0f, 1.0f);
-        ImGui.PushStyleColor(ImGuiCol.Text, color);
-        ImGui.TextUnformatted(text);
-        ImGui.PopStyleColor();
-
-        if (ImGui.IsItemHovered())
-        {
-            ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
-            var min = ImGui.GetItemRectMin();
-            var max = ImGui.GetItemRectMax();
-            ImGui.GetWindowDrawList().AddLine(new Vector2(min.X, max.Y), new Vector2(max.X, max.Y), ImGui.GetColorU32(color));
-            ImGui.SetTooltip(url);
-        }
-
-        if (ImGui.IsItemClicked())
-            Dalamud.Utility.Util.OpenLink(url);
-    }
-
     private void Section(string label, float columnWidth)
     {
-        SkinnedPanel.Section(this.plugin.CurrentSkin, label, columnWidth);
+        this.BeginSetupColumn();
+        SkinnedPanel.SectionInCurrentRegion(this.plugin.CurrentSkin, label, columnWidth);
     }
 
     private void DrawPresetControls(float columnWidth)
@@ -239,70 +462,83 @@ public sealed class SetupPopup : IDisposable
 
         var selectedPreset = this.SelectedPreset(presets);
         var activePresetName = this.plugin.Configuration.ActivePlaylistPresetName;
-        var selectedIsModified = this.plugin.Configuration.ActivePlaylistPresetModified
-            && selectedPreset is not null
-            && string.Equals(selectedPreset.Name, activePresetName, StringComparison.OrdinalIgnoreCase);
+        var activeModified = this.plugin.Configuration.ActivePlaylistPresetModified;
+        var activePresetExists = !string.IsNullOrWhiteSpace(activePresetName)
+            && presets.Any(preset => string.Equals(preset.Name, activePresetName, StringComparison.OrdinalIgnoreCase));
+        var hasUnsavedPlaylist = activeModified
+            || (!activePresetExists
+                && (!string.IsNullOrWhiteSpace(activePresetName)
+                    || this.plugin.Configuration.Playlist.Count > 0
+                    || !string.IsNullOrWhiteSpace(this.plugin.Configuration.DefaultVisualSetName)));
         var comboLabel = selectedPreset is null
             ? "No saved playlists"
-            : $"{selectedPreset.Name} ({selectedPreset.Entries.Count}){(selectedIsModified ? " *" : string.Empty)}";
-
-        var presetFieldWidth = MathF.Max(145, columnWidth - 56 - 68 - RowGap * 2);
-        var editFieldWidth = MathF.Max(145, columnWidth - 72 - RowGap);
+            : $"{selectedPreset.Name} ({selectedPreset.Entries.Count} tracks)";
 
         this.BeginSetupColumn();
-        ImGui.SetNextItemWidth(presetFieldWidth);
-        if (ImGui.BeginCombo("##preset", comboLabel))
-        {
-            foreach (var preset in presets)
-            {
-                var selected = string.Equals(preset.Name, this.selectedPresetName, StringComparison.OrdinalIgnoreCase);
-                if (ImGui.Selectable($"{preset.Name} ({preset.Entries.Count})", selected))
-                {
-                    this.selectedPresetName = preset.Name;
-                    this.presetNameBuffer = preset.Name;
-                    this.renamePresetBuffer = preset.Name;
-                }
-
-                if (selected)
-                    ImGui.SetItemDefaultFocus();
-            }
-
-            ImGui.EndCombo();
-        }
-
-        SkinnedPanel.SameRow(RowGap);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##load_preset", "LOAD", new Vector2(56, ButtonHeight)))
-        {
-            if (!string.IsNullOrWhiteSpace(this.selectedPresetName))
-                this.controller.LoadPlaylistPreset(this.selectedPresetName);
-            else
-                this.controller.SetStatus("Choose a saved playlist first.");
-        }
-
-        SkinnedPanel.SameRow(RowGap);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##delete_preset", "DELETE", new Vector2(68, ButtonHeight)))
-        {
-            if (selectedPreset is null)
-            {
-                this.controller.SetStatus("Choose a saved playlist first.");
-            }
-            else
-            {
-                this.pendingPresetName = selectedPreset.Name;
-                ImGui.OpenPopup("delete_playlist_preset");
-            }
-        }
+        var currentLabel = !string.IsNullOrWhiteSpace(activePresetName)
+            ? $"Current: {activePresetName} · {this.plugin.Configuration.Playlist.Count} tracks"
+            : this.plugin.Configuration.Playlist.Count > 0
+                ? $"Current: Unsaved playlist · {this.plugin.Configuration.Playlist.Count} tracks"
+                : "Current: Empty playlist";
+        var currentState = !activePresetExists && !string.IsNullOrWhiteSpace(activePresetName)
+            ? "SAVED COPY MISSING"
+            : activeModified
+                ? "UNSAVED CHANGES"
+                : activePresetExists
+                    ? "SAVED"
+                    : this.plugin.Configuration.Playlist.Count > 0
+                        || !string.IsNullOrWhiteSpace(this.plugin.Configuration.DefaultVisualSetName)
+                        ? "NOT SAVED"
+                        : "EMPTY";
+        ImGui.TextUnformatted(currentLabel);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip($"{currentLabel}\nStatus: {currentState}\n\nSelecting a saved playlist below does not load it until you press LOAD.");
+        this.BeginSetupColumn();
+        ImGui.TextDisabled($"Status: {currentState}");
 
         this.BeginSetupColumn();
-        ImGui.SetNextItemWidth(editFieldWidth);
-        ImGui.InputTextWithHint("##presetname", "playlist name", ref this.presetNameBuffer, 64);
+        var canUpdateActive = !string.IsNullOrWhiteSpace(activePresetName)
+            && (activeModified || !activePresetExists);
+        ImGui.BeginDisabled(!canUpdateActive);
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##update_active_preset", "UPDATE SAVED", new Vector2(112, ButtonHeight)))
+        {
+            if (activePresetExists)
+            {
+                this.pendingPresetName = activePresetName;
+                ImGui.OpenPopup("overwrite_playlist_preset");
+            }
+            else if (this.controller.SaveCurrentPlaylistAs(activePresetName))
+            {
+                this.selectedPresetName = activePresetName;
+                this.renamePresetBuffer = activePresetName;
+            }
+        }
+
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip(canUpdateActive
+                ? activePresetExists
+                    ? $"Replace saved '{activePresetName}' with the current playlist."
+                    : $"Recreate the missing saved copy '{activePresetName}'."
+                : "Available after changing a loaded saved playlist.");
+
+        this.BeginSetupColumn();
+        const float saveAsButtonWidth = 74;
+        ImGui.SetNextItemWidth(MathF.Max(145, columnWidth - saveAsButtonWidth - RowGap));
+        var submitSaveAs = ImGui.InputTextWithHint(
+            "##presetname",
+            "new playlist name",
+            ref this.presetNameBuffer,
+            64,
+            ImGuiInputTextFlags.EnterReturnsTrue | ImGuiInputTextFlags.AutoSelectAll);
         SkinnedPanel.SameRow(RowGap);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##save_preset", "SAVE", new Vector2(56, ButtonHeight)))
+        var clickedSaveAs = SkinnedPanel.Button(this.plugin.CurrentSkin, "##save_preset", "SAVE AS", new Vector2(saveAsButtonWidth, ButtonHeight));
+        if (submitSaveAs || clickedSaveAs)
         {
             var name = this.presetNameBuffer.Trim();
             if (string.IsNullOrWhiteSpace(name))
             {
-                this.controller.SetStatus("Enter a playlist name first.");
+                this.controller.SetStatus("Enter a new playlist name first.");
             }
             else if (this.controller.PresetExists(name))
             {
@@ -313,38 +549,101 @@ public sealed class SetupPopup : IDisposable
             {
                 this.selectedPresetName = name;
                 this.renamePresetBuffer = name;
+                this.presetNameBuffer = string.Empty;
             }
         }
 
         this.BeginSetupColumn();
-        ImGui.SetNextItemWidth(editFieldWidth);
-        ImGui.InputTextWithHint("##presetrename", "new name", ref this.renamePresetBuffer, 64);
+        const float loadButtonWidth = 56;
+        const float deleteButtonWidth = 68;
+        ImGui.SetNextItemWidth(MathF.Max(145, columnWidth - loadButtonWidth - deleteButtonWidth - RowGap * 2));
+        ImGui.BeginDisabled(presets.Count == 0);
+        if (ImGui.BeginCombo("##preset", comboLabel))
+        {
+            foreach (var preset in presets)
+            {
+                var selected = string.Equals(preset.Name, this.selectedPresetName, StringComparison.OrdinalIgnoreCase);
+                if (ImGui.Selectable($"{preset.Name} ({preset.Entries.Count})", selected))
+                {
+                    this.selectedPresetName = preset.Name;
+                    this.renamePresetBuffer = preset.Name;
+                }
+
+                if (selected)
+                    ImGui.SetItemDefaultFocus();
+            }
+
+            ImGui.EndCombo();
+        }
+        ImGui.EndDisabled();
+
         SkinnedPanel.SameRow(RowGap);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##rename_preset", "RENAME", new Vector2(72, ButtonHeight)))
+        var selectedIsCurrentAndClean = selectedPreset is not null
+            && activePresetExists
+            && !activeModified
+            && string.Equals(selectedPreset.Name, activePresetName, StringComparison.OrdinalIgnoreCase);
+        ImGui.BeginDisabled(selectedPreset is null || selectedIsCurrentAndClean);
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##load_preset", "LOAD", new Vector2(loadButtonWidth, ButtonHeight)))
+        {
+            if (selectedPreset is null)
+            {
+                this.controller.SetStatus("Choose a saved playlist first.");
+            }
+            else if (hasUnsavedPlaylist)
+            {
+                this.pendingLoadPresetName = selectedPreset.Name;
+                ImGui.OpenPopup("load_playlist_preset");
+            }
+            else
+            {
+                this.controller.LoadPlaylistPreset(selectedPreset.Name);
+            }
+        }
+
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled) && selectedIsCurrentAndClean)
+            ImGui.SetTooltip("This saved playlist is already current and has no unsaved changes.");
+
+        SkinnedPanel.SameRow(RowGap);
+        ImGui.BeginDisabled(selectedPreset is null);
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##delete_preset", "DELETE", new Vector2(deleteButtonWidth, ButtonHeight)))
+        {
+            this.pendingPresetName = selectedPreset?.Name ?? string.Empty;
+            ImGui.OpenPopup("delete_playlist_preset");
+        }
+
+        ImGui.EndDisabled();
+
+        this.BeginSetupColumn();
+        const float renameButtonWidth = 72;
+        ImGui.SetNextItemWidth(MathF.Max(145, columnWidth - renameButtonWidth - RowGap));
+        ImGui.BeginDisabled(selectedPreset is null);
+        var submitRename = ImGui.InputTextWithHint(
+            "##presetrename",
+            "rename selected playlist",
+            ref this.renamePresetBuffer,
+            64,
+            ImGuiInputTextFlags.EnterReturnsTrue | ImGuiInputTextFlags.AutoSelectAll);
+        ImGui.EndDisabled();
+        SkinnedPanel.SameRow(RowGap);
+        var renameChanged = selectedPreset is not null
+            && !string.IsNullOrWhiteSpace(this.renamePresetBuffer)
+            && !string.Equals(selectedPreset.Name, this.renamePresetBuffer.Trim(), StringComparison.Ordinal);
+        ImGui.BeginDisabled(!renameChanged);
+        var clickedRename = SkinnedPanel.Button(this.plugin.CurrentSkin, "##rename_preset", "RENAME", new Vector2(renameButtonWidth, ButtonHeight));
+        ImGui.EndDisabled();
+        if ((submitRename && renameChanged) || clickedRename)
         {
             var oldName = this.selectedPresetName;
             var newName = this.renamePresetBuffer.Trim();
             if (this.controller.RenamePlaylistPreset(oldName, newName))
             {
                 this.selectedPresetName = newName;
-                this.presetNameBuffer = newName;
             }
         }
 
         this.BeginSetupColumn();
-        if (!string.IsNullOrWhiteSpace(activePresetName))
-        {
-            var suffix = this.plugin.Configuration.ActivePlaylistPresetModified
-                ? " — unsaved changes"
-                : string.Empty;
-            ImGui.TextDisabled($"Active: {activePresetName}{suffix}");
-            if (this.plugin.Configuration.ActivePlaylistPresetModified && ImGui.IsItemHovered())
-                ImGui.SetTooltip("Press SAVE to update the preset, or LOAD to discard the active changes.");
-        }
-        else if (this.plugin.Configuration.Playlist.Count > 0)
-        {
-            ImGui.TextDisabled("Active playlist is not saved.");
-        }
+        ImGui.TextDisabled("Saved selection and current playback are separate until LOAD is pressed.");
 
         this.DrawPresetConfirmPopups();
     }
@@ -353,16 +652,19 @@ public sealed class SetupPopup : IDisposable
     {
         if (SkinnedPanel.BeginPopup(this.plugin.CurrentSkin, "overwrite_playlist_preset", PresetConfirmSize, PresetConfirmSize, false, null))
         {
-            SkinnedPanel.Title(this.plugin.CurrentSkin, $"Overwrite {this.pendingPresetName}");
+            SkinnedPanel.Title(this.plugin.CurrentSkin, "Overwrite playlist");
             SkinnedPanel.BodyTopCursor(this.plugin.CurrentSkin);
-            SkinnedPanel.TextCentered(this.plugin.CurrentSkin, $"{this.plugin.Configuration.Playlist.Count} active tracks will be saved.", true);
-            SkinnedPanel.BottomButtonRow(this.plugin.CurrentSkin, 96 + RowGap + 80);
+            SkinnedPanel.TextCentered(
+                this.plugin.CurrentSkin,
+                $"Replace saved '{this.pendingPresetName}' with {this.plugin.Configuration.Playlist.Count} current tracks?",
+                true);
+            SkinnedPanel.BottomButtonRow(this.plugin.CurrentSkin, 96 + RowGap + 80, ButtonHeight);
             if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_overwrite_preset", "OVERWRITE", new Vector2(96, ButtonHeight)))
             {
                 if (this.controller.SaveCurrentPlaylistAs(this.pendingPresetName))
                 {
                     this.selectedPresetName = this.pendingPresetName;
-                    this.presetNameBuffer = this.pendingPresetName;
+                    this.presetNameBuffer = string.Empty;
                     this.renamePresetBuffer = this.pendingPresetName;
                 }
 
@@ -380,19 +682,47 @@ public sealed class SetupPopup : IDisposable
             SkinnedPanel.EndPopup(this.plugin.CurrentSkin);
         }
 
+        if (SkinnedPanel.BeginPopup(this.plugin.CurrentSkin, "load_playlist_preset", PresetConfirmSize, PresetConfirmSize, false, null))
+        {
+            SkinnedPanel.Title(this.plugin.CurrentSkin, "Load playlist");
+            SkinnedPanel.BodyTopCursor(this.plugin.CurrentSkin);
+            SkinnedPanel.TextCentered(
+                this.plugin.CurrentSkin,
+                $"Replace the current unsaved playlist with '{this.pendingLoadPresetName}'? Saved playlists are not deleted.",
+                true);
+            SkinnedPanel.BottomButtonRow(this.plugin.CurrentSkin, 80 + RowGap + 80, ButtonHeight);
+            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_load_preset", "LOAD", new Vector2(80, ButtonHeight)))
+            {
+                this.controller.LoadPlaylistPreset(this.pendingLoadPresetName);
+                this.pendingLoadPresetName = string.Empty;
+                ImGui.CloseCurrentPopup();
+            }
+
+            SkinnedPanel.SameRow(RowGap);
+            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_load_preset", "CANCEL", new Vector2(80, ButtonHeight)))
+            {
+                this.pendingLoadPresetName = string.Empty;
+                ImGui.CloseCurrentPopup();
+            }
+
+            SkinnedPanel.EndPopup(this.plugin.CurrentSkin);
+        }
+
         if (SkinnedPanel.BeginPopup(this.plugin.CurrentSkin, "delete_playlist_preset", PresetConfirmSize, PresetConfirmSize, false, null))
         {
-            SkinnedPanel.Title(this.plugin.CurrentSkin, $"Delete {this.pendingPresetName}");
+            SkinnedPanel.Title(this.plugin.CurrentSkin, "Delete playlist");
             SkinnedPanel.BodyTopCursor(this.plugin.CurrentSkin);
-            SkinnedPanel.TextCentered(this.plugin.CurrentSkin, "The active playlist is not changed.", true);
-            SkinnedPanel.BottomButtonRow(this.plugin.CurrentSkin, 80 + RowGap + 80);
+            SkinnedPanel.TextCentered(
+                this.plugin.CurrentSkin,
+                $"Delete saved '{this.pendingPresetName}'? The current tracks stay loaded.",
+                true);
+            SkinnedPanel.BottomButtonRow(this.plugin.CurrentSkin, 80 + RowGap + 80, ButtonHeight);
             if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_delete_preset", "DELETE", new Vector2(80, ButtonHeight)))
             {
                 if (this.controller.DeletePlaylistPreset(this.pendingPresetName)
                     && string.Equals(this.selectedPresetName, this.pendingPresetName, StringComparison.OrdinalIgnoreCase))
                 {
                     this.selectedPresetName = string.Empty;
-                    this.presetNameBuffer = string.Empty;
                     this.renamePresetBuffer = string.Empty;
                     this.EnsureSelectedPreset(this.plugin.PlaylistPresets.LoadForMod(this.plugin.Configuration.SelectedModDirectory));
                 }
@@ -425,7 +755,6 @@ public sealed class SetupPopup : IDisposable
             if (active is not null)
             {
                 this.selectedPresetName = active.Name;
-                this.presetNameBuffer = active.Name;
                 this.renamePresetBuffer = active.Name;
                 return;
             }
@@ -435,14 +764,12 @@ public sealed class SetupPopup : IDisposable
         if (first is null)
         {
             this.selectedPresetName = string.Empty;
+            this.renamePresetBuffer = string.Empty;
             return;
         }
 
         this.selectedPresetName = first.Name;
-        if (string.IsNullOrWhiteSpace(this.presetNameBuffer))
-            this.presetNameBuffer = first.Name;
-        if (string.IsNullOrWhiteSpace(this.renamePresetBuffer))
-            this.renamePresetBuffer = first.Name;
+        this.renamePresetBuffer = first.Name;
     }
 
     private PlaylistPreset? SelectedPreset(IReadOnlyList<PlaylistPreset> presets)
@@ -481,8 +808,7 @@ public sealed class SetupPopup : IDisposable
             if (ImGui.Selectable(mod.Label, selected))
             {
                 this.modFilter = string.Empty;
-                this.controller.SelectMod(mod.Directory);
-                this.ResetVisualSetEditor();
+                this.RequestMusicModChange(mod.Directory);
             }
 
             if (selected)
@@ -520,8 +846,7 @@ public sealed class SetupPopup : IDisposable
             if (ImGui.Selectable(mod.Label, selected))
             {
                 this.animationModFilter = string.Empty;
-                this.controller.SelectAnimationMod(mod.Directory);
-                this.ResetVisualSetEditor();
+                this.RequestAnimationModChange(mod.Directory);
             }
 
             if (selected)
@@ -531,18 +856,217 @@ public sealed class SetupPopup : IDisposable
         ImGui.EndCombo();
     }
 
+    private void RequestMusicModChange(string directory)
+    {
+        if (string.Equals(this.plugin.Configuration.SelectedModDirectory, directory, StringComparison.Ordinal))
+            return;
+
+        var tracks = this.plugin.Configuration.Playlist.Count;
+        var hasSavedPlaylist = !string.IsNullOrWhiteSpace(this.plugin.Configuration.ActivePlaylistPresetName);
+        var hasAppliedTrack = !string.IsNullOrWhiteSpace(this.plugin.Configuration.LastAppliedOptionName);
+        var visualSourceWillChange = !this.plugin.Configuration.DualSourceMode
+            || string.IsNullOrWhiteSpace(this.plugin.Configuration.AnimationModDirectory);
+        var clearsPlaylistFallback = visualSourceWillChange
+            && !string.IsNullOrWhiteSpace(this.plugin.Configuration.DefaultVisualSetName);
+        if (tracks == 0 && !hasSavedPlaylist && !hasAppliedTrack && !clearsPlaylistFallback)
+        {
+            this.ApplySourceChange(new PendingSourceChange(SourceChangeKind.MusicMod, directory, false, string.Empty));
+            return;
+        }
+
+        var impact = new List<string>();
+        if (tracks > 0)
+            impact.Add($"clear {tracks} track{(tracks == 1 ? string.Empty : "s")}");
+        if (hasSavedPlaylist)
+            impact.Add($"detach '{this.plugin.Configuration.ActivePlaylistPresetName}'");
+        if (hasAppliedTrack)
+            impact.Add("release the active track");
+        if (clearsPlaylistFallback)
+            impact.Add("clear the playlist VFX fallback");
+
+        this.QueueSourceChange(new PendingSourceChange(
+            SourceChangeKind.MusicMod,
+            directory,
+            false,
+            $"Changing the music mod will {JoinImpact(impact)}. Saved playlists are not deleted."));
+    }
+
+    private void RequestAnimationModChange(string directory)
+    {
+        if (string.Equals(this.plugin.Configuration.AnimationModDirectory, directory, StringComparison.Ordinal))
+            return;
+
+        var visualAssignments = this.CountVisualAssignments();
+        var sourceWillChange = this.plugin.Configuration.DualSourceMode
+            && !StorageScope.SameMod(this.controller.EmoteSourceModDirectory, directory);
+        var change = new PendingSourceChange(SourceChangeKind.AnimationMod, directory, false, string.Empty);
+        if (!sourceWillChange || visualAssignments == 0)
+        {
+            this.ApplySourceChange(change);
+            return;
+        }
+
+        this.QueueSourceChange(change with
+        {
+            Description = $"Changing the VFX source will clear {visualAssignments} playlist VFX assignment{(visualAssignments == 1 ? string.Empty : "s")}. Your VFX set files are not deleted.",
+        });
+    }
+
+    private void RequestDualSourceModeChange(bool enabled)
+    {
+        if (this.plugin.Configuration.DualSourceMode == enabled)
+            return;
+
+        var nextSource = enabled && !string.IsNullOrWhiteSpace(this.plugin.Configuration.AnimationModDirectory)
+            ? this.plugin.Configuration.AnimationModDirectory
+            : this.plugin.Configuration.SelectedModDirectory;
+        var sourceWillChange = !StorageScope.SameMod(this.controller.EmoteSourceModDirectory, nextSource);
+        var visualAssignments = this.CountVisualAssignments();
+        var change = new PendingSourceChange(SourceChangeKind.DualMode, string.Empty, enabled, string.Empty);
+        if (!sourceWillChange || visualAssignments == 0)
+        {
+            this.ApplySourceChange(change);
+            return;
+        }
+
+        this.QueueSourceChange(change with
+        {
+            Description = $"Changing the VFX source will clear {visualAssignments} playlist VFX assignment{(visualAssignments == 1 ? string.Empty : "s")}. Your VFX set files are not deleted.",
+        });
+    }
+
+    private int CountVisualAssignments()
+    {
+        var count = string.IsNullOrWhiteSpace(this.plugin.Configuration.DefaultVisualSetName) ? 0 : 1;
+        count += this.plugin.Configuration.Playlist.Count(entry =>
+            !string.IsNullOrWhiteSpace(entry.VisualSetName)
+            && !XivAmpController.IsVisualSetDisabled(entry.VisualSetName));
+        return count;
+    }
+
+    private void QueueSourceChange(PendingSourceChange change)
+    {
+        this.pendingSourceChange = change;
+        this.openSourceChangeConfirmation = true;
+    }
+
+    private void DrawSourceChangeConfirmation()
+    {
+        if (this.openSourceChangeConfirmation)
+        {
+            ImGui.OpenPopup("confirm_source_change");
+            this.openSourceChangeConfirmation = false;
+        }
+
+        if (!SkinnedPanel.BeginPopup(
+                this.plugin.CurrentSkin,
+                "confirm_source_change",
+                SourceConfirmSize,
+                SourceConfirmSize,
+                false,
+                null))
+        {
+            return;
+        }
+
+        var change = this.pendingSourceChange;
+        SkinnedPanel.Title(this.plugin.CurrentSkin, "Change source");
+        SkinnedPanel.BodyTopCursor(this.plugin.CurrentSkin);
+        SkinnedPanel.TextCentered(
+            this.plugin.CurrentSkin,
+            change is null
+                ? "The source has already changed."
+                : $"{this.SourceChangeTarget(change.Value)}\n\n{change.Value.Description}",
+            true);
+        SkinnedPanel.BottomButtonRow(this.plugin.CurrentSkin, 118 + RowGap + 80, ButtonHeight);
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_source_change", "CHANGE SOURCE", new Vector2(118, ButtonHeight)))
+        {
+            if (change is not null)
+                this.ApplySourceChange(change.Value);
+
+            this.pendingSourceChange = null;
+            ImGui.CloseCurrentPopup();
+        }
+
+        SkinnedPanel.SameRow(RowGap);
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_source_change", "CANCEL", new Vector2(80, ButtonHeight)))
+        {
+            this.pendingSourceChange = null;
+            ImGui.CloseCurrentPopup();
+        }
+
+        SkinnedPanel.EndPopup(this.plugin.CurrentSkin);
+    }
+
+    private void ApplySourceChange(PendingSourceChange change)
+    {
+        switch (change.Kind)
+        {
+            case SourceChangeKind.MusicMod:
+                if (!this.controller.SelectMod(change.Directory))
+                    return;
+
+                this.selectedPresetName = string.Empty;
+                this.presetNameBuffer = string.Empty;
+                this.renamePresetBuffer = string.Empty;
+                this.pendingPresetName = string.Empty;
+                this.pendingLoadPresetName = string.Empty;
+                break;
+            case SourceChangeKind.AnimationMod:
+                this.controller.SelectAnimationMod(change.Directory);
+                this.controller.SetStatus($"VFX source changed to {this.ModLabel(change.Directory)}.", StatusNoticeSeverity.Success);
+                break;
+            case SourceChangeKind.DualMode:
+                this.controller.SetDualSourceMode(change.Enabled);
+                this.controller.SetStatus(
+                    change.Enabled ? "Separate VFX / animation mod enabled." : "VFX now uses the music mod.",
+                    StatusNoticeSeverity.Success);
+                break;
+        }
+
+        this.ResetVisualSetEditor();
+    }
+
+    private string ModLabel(string directory)
+        => this.controller.Mods.FirstOrDefault(mod =>
+            string.Equals(mod.Directory, directory, StringComparison.Ordinal)).Label ?? directory;
+
+    private string SourceChangeTarget(PendingSourceChange change)
+        => change.Kind switch
+        {
+            SourceChangeKind.MusicMod => $"Change music mod to '{this.ModLabel(change.Directory)}'?",
+            SourceChangeKind.AnimationMod => $"Change VFX source to '{this.ModLabel(change.Directory)}'?",
+            SourceChangeKind.DualMode when change.Enabled => "Use a separate VFX / animation mod?",
+            SourceChangeKind.DualMode => "Use the music mod for VFX and animation?",
+            _ => "Change source?",
+        };
+
+    private static string JoinImpact(IReadOnlyList<string> impact)
+        => impact.Count switch
+        {
+            0 => "change the active source",
+            1 => impact[0],
+            2 => $"{impact[0]} and {impact[1]}",
+            _ => $"{string.Join(", ", impact.Take(impact.Count - 1))}, and {impact[^1]}",
+        };
+
     private void DrawVfxSettings(float columnWidth)
     {
         var modDir = this.controller.EmoteSourceModDirectory;
         if (string.IsNullOrWhiteSpace(modDir))
             return;
 
-        this.Section("vfx", columnWidth);
+        this.Section("playlist vfx behavior", columnWidth);
+        this.BeginSetupColumn();
+        ImGui.TextWrapped("Tracks set to Playlist Default use this VFX set. Individual tracks can override it or turn VFX off.");
         this.DrawDefaultVisualSetCombo(columnWidth, modDir);
 
         this.BeginSetupColumn();
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##open_vfx_sets", "VFX SETS", new Vector2(86, ButtonHeight)))
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##open_vfx_sets", "EDIT VFX SETS", new Vector2(116, ButtonHeight)))
+        {
             this.plugin.VfxSetsWindow.IsOpen = true;
+            this.plugin.SettingsWindow.IsOpen = false;
+        }
     }
 
     private void DrawVisualSetLibrary(float columnWidth)
@@ -550,33 +1074,41 @@ public sealed class SetupPopup : IDisposable
         var modDir = this.controller.EmoteSourceModDirectory;
         if (string.IsNullOrWhiteSpace(modDir))
         {
-            this.DrawVfxSection("vfx set library", columnWidth);
             this.BeginVfxColumn(columnWidth);
-            ImGui.TextDisabled("Choose an animation mod first.");
+            ImGui.TextWrapped("Choose a VFX / animation source in Settings before editing VFX sets.");
             return;
         }
 
         this.EnsureVisualGroups(modDir);
-        this.DrawVfxSection("vfx set library", columnWidth);
+        this.BeginVfxColumn(columnWidth);
+        ImGui.TextUnformatted($"Source: {this.ModLabel(modDir)}");
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(modDir);
+
         this.DrawVisualSetSelector(columnWidth, modDir);
+        this.DrawVisualSetConfirmPopups(modDir);
 
         var set = this.SelectedVisualSet(modDir);
         if (set is null)
         {
             this.BeginVfxColumn(columnWidth);
             ImGui.TextDisabled(this.creatingVisualSet
-                ? "Enter a set name, then SAVE SET."
+                ? "Enter a set name, then CREATE."
                 : "No VFX set selected.");
             return;
         }
 
         set.ModDirectory = modDir;
+        this.DrawVisualSetSummary(columnWidth, modDir, set);
+        this.DrawVisualSetEmoteCombo(columnWidth, set);
         if (!string.IsNullOrWhiteSpace(this.visualGroupsError))
         {
             this.BeginVfxColumn(columnWidth);
-            ImGui.TextDisabled(this.visualGroupsError);
+            ImGui.TextWrapped(this.visualGroupsError);
             return;
         }
+
+        this.DrawMissingVisualOverrides(columnWidth, set);
 
         if (this.visualGroups.Count == 0)
         {
@@ -586,31 +1118,81 @@ public sealed class SetupPopup : IDisposable
         }
 
         this.BeginVfxColumn(columnWidth);
-        ImGui.TextDisabled("mod options");
-        foreach (var (group, optionGroup) in this.visualGroups.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
+        const float changedButtonWidth = 96;
+        ImGui.SetNextItemWidth(MathF.Max(160, columnWidth - changedButtonWidth - RowGap));
+        ImGui.InputTextWithHint("##visual_option_filter", "filter option groups", ref this.visualOptionFilter, 96);
+        SkinnedPanel.SameRow(RowGap);
+        if (SkinnedPanel.Button(
+                this.plugin.CurrentSkin,
+                "##only_overridden_visual_groups",
+                "OVERRIDDEN",
+                new Vector2(changedButtonWidth, ButtonHeight),
+                this.showOnlyOverriddenVisualGroups))
+        {
+            this.showOnlyOverriddenVisualGroups = !this.showOnlyOverriddenVisualGroups;
+        }
+
+        var overriddenCount = set.OptionSelections.Count(pair => !string.IsNullOrWhiteSpace(pair.Value));
+        this.BeginVfxColumn(columnWidth);
+        ImGui.TextDisabled($"{overriddenCount} override{(overriddenCount == 1 ? string.Empty : "s")} · {this.visualGroups.Count} groups available");
+
+        this.BeginVfxColumn(columnWidth);
+        var scrollHeight = MathF.Max(1, ImGui.GetContentRegionAvail().Y - 2);
+        var optionScrollId = $"##visual_option_scroll_{StorageScope.KeyForMod(modDir)}";
+        if (!ImGui.BeginChild(optionScrollId, new Vector2(columnWidth, scrollHeight), false))
+        {
+            ImGui.EndChild();
+            return;
+        }
+
+        var optionWidth = MathF.Min(columnWidth, MathF.Max(1, ImGui.GetContentRegionAvail().X));
+
+        var visibleGroups = this.visualGroups
+            .Where(pair => this.MatchesVisualOptionFilter(pair.Key, pair.Value, set))
+            .Where(pair => !this.showOnlyOverriddenVisualGroups || HasVisualOverride(set, pair.Key))
+            .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (visibleGroups.Count == 0)
+        {
+            this.BeginVfxColumn(optionWidth);
+            ImGui.TextDisabled(this.showOnlyOverriddenVisualGroups
+                ? "No overridden groups match this filter."
+                : "No option groups match this filter.");
+        }
+
+        foreach (var (group, optionGroup) in visibleGroups)
         {
             var options = optionGroup.Options;
-            this.BeginVfxColumn(columnWidth);
+            this.BeginVfxColumn(optionWidth);
             ImGui.PushID(group);
-            ImGui.TextDisabled(group);
-            this.BeginVfxColumn(columnWidth);
-            ImGui.SetNextItemWidth(columnWidth);
+            ImGui.TextUnformatted(group);
+            if (!optionGroup.IsSingleSelection)
+            {
+                ImGui.SameLine();
+                ImGui.TextDisabled($"[{optionGroup.Type}]");
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip("Penumbra defines this as a multi-choice group. xivAMP currently stores one chosen option for it.");
+            }
+
+            this.BeginVfxColumn(optionWidth);
 
             set.OptionSelections.TryGetValue(group, out var selectedOption);
             var hasSelected = !string.IsNullOrWhiteSpace(selectedOption);
             var selectionExists = hasSelected && options.Contains(selectedOption, StringComparer.OrdinalIgnoreCase);
+            ImGui.SetNextItemWidth(columnWidth);
             var label = !hasSelected
                 ? "(unchanged)"
-                : selectionExists
+                    : selectionExists
                     ? selectedOption
                     : $"{selectedOption} (missing)";
 
+            ImGui.SetNextItemWidth(optionWidth);
             if (ImGui.BeginCombo("##vfx_option", label))
             {
                 if (ImGui.Selectable("(unchanged)", !hasSelected))
                 {
-                    set.OptionSelections.Remove(group);
-                    this.SaveVisualSetFile(set);
+                    if (set.OptionSelections.Remove(group) && this.SaveVisualSetFile(set))
+                        this.controller.SetStatus($"{group}: unchanged in '{set.Name}'.");
                 }
 
                 foreach (var option in options)
@@ -619,7 +1201,8 @@ public sealed class SetupPopup : IDisposable
                     if (ImGui.Selectable(option, selected))
                     {
                         set.OptionSelections[group] = option;
-                        this.SaveVisualSetFile(set);
+                        if (this.SaveVisualSetFile(set))
+                            this.controller.SetStatus($"{group}: {option} in '{set.Name}'.");
                     }
 
                     if (selected)
@@ -628,107 +1211,121 @@ public sealed class SetupPopup : IDisposable
 
                 ImGui.EndCombo();
             }
-
             ImGui.PopID();
         }
 
-        this.DrawVisualSetEmoteCombo(columnWidth, set);
-
-        this.BeginVfxColumn(columnWidth);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##clear_vfx_options", "CLEAR SET", new Vector2(86, ButtonHeight)))
-        {
-            set.OptionSelections.Clear();
-            if (this.SaveVisualSetFile(set))
-                this.controller.SetStatus($"Cleared visual set '{set.Name}'.");
-        }
+        ImGui.EndChild();
     }
 
-    private void DrawVfxSection(string label, float columnWidth)
+    private void DrawMissingVisualOverrides(float columnWidth, VisualSet set)
     {
-        ImGui.Dummy(new Vector2(1, 7));
-        this.BeginVfxColumn(columnWidth);
-
-        var start = ImGui.GetCursorScreenPos();
-        var drawList = ImGui.GetWindowDrawList();
-        var dividerColor = ImGui.GetColorU32(this.plugin.CurrentSkin.GenColors.Divider);
-        var text = label.ToUpperInvariant();
-        if (this.plugin.CurrentSkin.HasGenTexture && GenTextRenderer.CanRender(text))
-        {
-            GenTextRenderer.DrawText(this.plugin.CurrentSkin, text, start + new Vector2(1, 1), 1f, active: true);
-            drawList.AddLine(new Vector2(start.X, start.Y + 11), new Vector2(start.X + columnWidth, start.Y + 11), dividerColor);
-            ImGui.Dummy(new Vector2(columnWidth, 13));
-        }
-        else
-        {
-            var size = ImGui.CalcTextSize(text);
-            drawList.AddText(start, ImGui.GetColorU32(this.plugin.CurrentSkin.GenColors.WindowText), text);
-            drawList.AddLine(new Vector2(start.X, start.Y + size.Y + 2), new Vector2(start.X + columnWidth, start.Y + size.Y + 2), dividerColor);
-            ImGui.Dummy(new Vector2(columnWidth, size.Y + 2));
-        }
+        var missingKeys = set.OptionSelections
+            .Where(pair => !string.IsNullOrWhiteSpace(pair.Value))
+            .Where(pair => !this.visualGroups.TryGetValue(pair.Key, out var group)
+                || !group.Options.Contains(pair.Value, StringComparer.OrdinalIgnoreCase))
+            .Select(pair => pair.Key)
+            .OrderBy(key => key, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (missingKeys.Count == 0)
+            return;
 
         this.BeginVfxColumn(columnWidth);
+        ImGui.TextDisabled($"{missingKeys.Count} saved override{(missingKeys.Count == 1 ? string.Empty : "s")} missing from this mod");
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(string.Join("\n", missingKeys));
+        SkinnedPanel.SameRow(RowGap);
+        if (!SkinnedPanel.Button(this.plugin.CurrentSkin, "##remove_missing_visual_options", "REMOVE MISSING", new Vector2(112, ButtonHeight)))
+            return;
+
+        foreach (var key in missingKeys)
+            set.OptionSelections.Remove(key);
+
+        if (this.SaveVisualSetFile(set))
+        {
+            this.controller.SetStatus(
+                $"Removed {missingKeys.Count} missing override{(missingKeys.Count == 1 ? string.Empty : "s")} from '{set.Name}'.",
+                StatusNoticeSeverity.Success);
+        }
     }
 
     private void DrawDefaultVisualSetCombo(float columnWidth, string modDir)
     {
+        var configuredName = this.plugin.Configuration.DefaultVisualSetName;
         var current = this.controller.VisualSetsForMod(modDir).FirstOrDefault(set =>
-            string.Equals(set.Name, this.plugin.Configuration.DefaultVisualSetName, StringComparison.OrdinalIgnoreCase));
-        if (current is null && !string.IsNullOrWhiteSpace(this.plugin.Configuration.DefaultVisualSetName))
-        {
-            this.plugin.Configuration.DefaultVisualSetName = string.Empty;
-            this.controller.MarkActivePlaylistModified();
-            this.plugin.Save();
-        }
+            string.Equals(set.Name, configuredName, StringComparison.OrdinalIgnoreCase));
+        var missing = current is null && !string.IsNullOrWhiteSpace(configuredName);
 
-        var currentLabel = current is null ? "(no default)" : current.Name;
+        var currentLabel = missing
+            ? $"{configuredName} (missing)"
+            : current is null ? "No automatic VFX" : current.Name;
         this.BeginSetupColumn();
-        ImGui.TextDisabled("playlist vfx");
-        SkinnedPanel.SameRow(RowGap);
-        ImGui.SetNextItemWidth(MathF.Max(145, columnWidth - 92));
+        ImGui.TextUnformatted("Fallback for Playlist Default tracks");
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("This is saved with the playlist. It is not a property of the VFX set itself.");
+        this.BeginSetupColumn();
+        ImGui.SetNextItemWidth(columnWidth);
 
-        if (!ImGui.BeginCombo("##default_visual_set", currentLabel))
-            return;
-
-        if (ImGui.Selectable("(no default)", current is null))
+        if (ImGui.BeginCombo("##default_visual_set", currentLabel))
         {
-            this.plugin.Configuration.DefaultVisualSetName = string.Empty;
-            this.plugin.Save();
-            this.controller.MarkActivePlaylistModified();
-        }
-
-        foreach (var set in this.controller.VisualSetsForMod(modDir))
-        {
-            var selected = current is not null && string.Equals(current.Name, set.Name, StringComparison.OrdinalIgnoreCase);
-            if (ImGui.Selectable(set.Name, selected))
+            if (ImGui.Selectable("No automatic VFX", current is null && !missing))
             {
-                this.plugin.Configuration.DefaultVisualSetName = set.Name;
-                this.plugin.Save();
-                this.controller.MarkActivePlaylistModified();
+                if (current is not null || missing)
+                {
+                    this.plugin.Configuration.DefaultVisualSetName = string.Empty;
+                    this.plugin.Save();
+                    this.controller.MarkActivePlaylistModified();
+                    this.controller.SetStatus("Playlist fallback VFX disabled.", StatusNoticeSeverity.Success);
+                }
             }
 
-            if (selected)
-                ImGui.SetItemDefaultFocus();
+            foreach (var set in this.controller.VisualSetsForMod(modDir))
+            {
+                var selected = current is not null && string.Equals(current.Name, set.Name, StringComparison.OrdinalIgnoreCase);
+                if (ImGui.Selectable(set.Name, selected))
+                {
+                    if (!selected)
+                    {
+                        this.plugin.Configuration.DefaultVisualSetName = set.Name;
+                        this.plugin.Save();
+                        this.controller.MarkActivePlaylistModified();
+                        this.controller.SetStatus($"Playlist fallback VFX: {set.Name}.", StatusNoticeSeverity.Success);
+                    }
+                }
+
+                if (selected)
+                    ImGui.SetItemDefaultFocus();
+            }
+
+            ImGui.EndCombo();
         }
 
-        ImGui.EndCombo();
+        if (missing)
+        {
+            this.BeginSetupColumn();
+            ImGui.TextWrapped($"Saved fallback '{configuredName}' is missing. Choose a replacement or disable it.");
+        }
     }
 
     private void DrawVisualSetSelector(float columnWidth, string modDir)
     {
         this.EnsureSelectedVisualSet(modDir);
+        var sets = this.controller.VisualSetsForMod(modDir)
+            .OrderBy(set => set.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
         var selectedSet = this.SelectedVisualSet(modDir);
-        var comboLabel = selectedSet is null ? "(new set)" : selectedSet.Name;
+        var comboLabel = this.creatingVisualSet
+            ? "Creating a new set..."
+            : selectedSet?.Name ?? "No saved sets";
 
         this.BeginVfxColumn(columnWidth);
-        ImGui.TextDisabled("edit set");
-        this.BeginVfxColumn(columnWidth);
-        ImGui.SetNextItemWidth(MathF.Max(120, columnWidth - 44 - 68 - 76 - RowGap * 3));
+        const float newButtonWidth = 44;
+        const float cloneButtonWidth = 58;
+        const float deleteButtonWidth = 62;
+        ImGui.SetNextItemWidth(MathF.Max(135, columnWidth - newButtonWidth - cloneButtonWidth - deleteButtonWidth - RowGap * 3));
+        ImGui.BeginDisabled(sets.Count == 0);
         if (ImGui.BeginCombo("##visual_set", comboLabel))
         {
-            if (ImGui.Selectable("(new set)", selectedSet is null))
-                this.StartNewVisualSet();
-
-            foreach (var set in this.controller.VisualSetsForMod(modDir))
+            foreach (var set in sets)
             {
                 var selected = string.Equals(set.Name, this.selectedVisualSetName, StringComparison.OrdinalIgnoreCase);
                 if (ImGui.Selectable(set.Name, selected))
@@ -744,32 +1341,57 @@ public sealed class SetupPopup : IDisposable
 
             ImGui.EndCombo();
         }
+        ImGui.EndDisabled();
 
         SkinnedPanel.SameRow(RowGap);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##new_visual_set", "NEW", new Vector2(44, ButtonHeight)))
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##new_visual_set", "NEW", new Vector2(newButtonWidth, ButtonHeight)))
             this.StartNewVisualSet();
 
         SkinnedPanel.SameRow(RowGap);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##delete_visual_set", "DELETE", new Vector2(68, ButtonHeight)))
-            this.DeleteSelectedVisualSet(modDir);
+        ImGui.BeginDisabled(selectedSet is null);
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##clone_visual_set", "CLONE", new Vector2(cloneButtonWidth, ButtonHeight)))
+            this.CloneSelectedVisualSet(modDir);
+
+        ImGui.EndDisabled();
 
         SkinnedPanel.SameRow(RowGap);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##refresh_visual_options", "REFRESH", new Vector2(76, ButtonHeight)))
-            this.RefreshVisualModOptions(modDir);
+        ImGui.BeginDisabled(selectedSet is null);
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##delete_visual_set", "DELETE", new Vector2(deleteButtonWidth, ButtonHeight)))
+        {
+            this.pendingDeleteVisualSetName = selectedSet?.Name ?? string.Empty;
+            ImGui.OpenPopup("delete_visual_set");
+        }
+
+        ImGui.EndDisabled();
 
         this.BeginVfxColumn(columnWidth);
-        ImGui.TextDisabled("set name");
-        this.BeginVfxColumn(columnWidth);
-        ImGui.SetNextItemWidth(MathF.Max(160, columnWidth - 76 - RowGap));
+        const float nameButtonWidth = 76;
+        ImGui.SetNextItemWidth(MathF.Max(160, columnWidth - nameButtonWidth - RowGap));
         if (this.focusVisualSetName)
         {
             ImGui.SetKeyboardFocusHere();
             this.focusVisualSetName = false;
         }
 
-        ImGui.InputTextWithHint("##visual_set_name", "name", ref this.visualSetNameBuffer, 64);
+        var submitName = ImGui.InputTextWithHint(
+            "##visual_set_name",
+            this.creatingVisualSet ? "new set name" : "rename selected set",
+            ref this.visualSetNameBuffer,
+            64,
+            ImGuiInputTextFlags.EnterReturnsTrue | ImGuiInputTextFlags.AutoSelectAll);
+        var trimmedName = this.visualSetNameBuffer.Trim();
+        var canSubmitName = !string.IsNullOrWhiteSpace(trimmedName)
+            && (this.creatingVisualSet
+                || (selectedSet is not null && !string.Equals(selectedSet.Name, trimmedName, StringComparison.Ordinal)));
         SkinnedPanel.SameRow(RowGap);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##save_visual_set", "SAVE SET", new Vector2(76, ButtonHeight)))
+        ImGui.BeginDisabled(!canSubmitName);
+        var clickedNameAction = SkinnedPanel.Button(
+            this.plugin.CurrentSkin,
+            "##save_visual_set",
+            this.creatingVisualSet ? "CREATE" : "RENAME",
+            new Vector2(nameButtonWidth, ButtonHeight));
+        ImGui.EndDisabled();
+        if ((submitName && canSubmitName) || clickedNameAction)
             this.SaveVisualSet(modDir);
     }
 
@@ -781,41 +1403,237 @@ public sealed class SetupPopup : IDisposable
         this.visualSetNameBuffer = string.Empty;
     }
 
+    private void CloneSelectedVisualSet(string modDir)
+    {
+        var selected = this.SelectedVisualSet(modDir);
+        if (selected is null)
+        {
+            this.controller.SetStatus("Choose a VFX set to clone first.");
+            return;
+        }
+
+        try
+        {
+            var copy = this.plugin.VisualSets.Duplicate(selected);
+            this.creatingVisualSet = false;
+            this.selectedVisualSetName = copy.Name;
+            this.visualSetNameBuffer = copy.Name;
+            this.focusVisualSetName = true;
+            this.controller.SetStatus($"Cloned '{selected.Name}' as '{copy.Name}'.");
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Error(ex, "Could not clone visual set {Name}.", selected.Name);
+            this.controller.SetStatus($"Could not clone VFX set '{selected.Name}': {ex.Message}");
+        }
+    }
+
+    private void DrawVisualSetSummary(float columnWidth, string modDir, VisualSet set)
+    {
+        var overrideCount = set.OptionSelections.Count(pair => !string.IsNullOrWhiteSpace(pair.Value));
+        var fallbackEmote = this.SelectedEmote(modDir);
+        var emoteLabel = set.Emotes.Count > 0
+            ? set.Emotes[0].Name
+            : set.SuppressFallbackEmote
+                ? "off"
+                : fallbackEmote is null ? "inherit (none configured)" : $"inherit {fallbackEmote.Name}";
+        var usageCount = this.CountActiveVisualSetUsage(set.Name);
+        var usageLabel = usageCount == 0
+            ? "unused"
+            : $"used by {usageCount} rule{(usageCount == 1 ? string.Empty : "s")}";
+
+        this.BeginVfxColumn(columnWidth);
+        ImGui.TextDisabled($"{overrideCount} override{(overrideCount == 1 ? string.Empty : "s")} · emote: {emoteLabel} · {usageLabel}");
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Usage refers to the current playlist. Option and emote changes save automatically.");
+
+        this.BeginVfxColumn(columnWidth);
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##refresh_visual_options", "REFRESH MOD", new Vector2(102, ButtonHeight)))
+            this.RefreshVisualModOptions(modDir);
+
+        SkinnedPanel.SameRow(RowGap);
+        var canReset = overrideCount > 0 || set.Emotes.Count > 0 || set.SuppressFallbackEmote;
+        ImGui.BeginDisabled(!canReset);
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##reset_visual_set", "RESET SET", new Vector2(86, ButtonHeight)))
+        {
+            this.pendingResetVisualSetName = set.Name;
+            ImGui.OpenPopup("reset_visual_set");
+        }
+
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip(canReset
+                ? "Return every option to unchanged and the emote behavior to inherit fallback."
+                : "This set already leaves every option unchanged and inherits the fallback emote.");
+    }
+
+    private int CountActiveVisualSetUsage(string name)
+    {
+        var count = string.Equals(
+            this.plugin.Configuration.DefaultVisualSetName,
+            name,
+            StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        count += this.plugin.Configuration.Playlist.Count(entry =>
+            string.Equals(entry.VisualSetName, name, StringComparison.OrdinalIgnoreCase));
+        return count;
+    }
+
+    private void DrawVisualSetConfirmPopups(string modDir)
+    {
+        if (SkinnedPanel.BeginPopup(
+                this.plugin.CurrentSkin,
+                "reset_visual_set",
+                VisualSetConfirmSize,
+                VisualSetConfirmSize,
+                false,
+                null))
+        {
+            var set = this.controller.VisualSetsForMod(modDir).FirstOrDefault(candidate =>
+                string.Equals(candidate.Name, this.pendingResetVisualSetName, StringComparison.OrdinalIgnoreCase));
+            var overrideCount = set?.OptionSelections.Count(pair => !string.IsNullOrWhiteSpace(pair.Value)) ?? 0;
+            SkinnedPanel.Title(this.plugin.CurrentSkin, "Reset VFX set");
+            SkinnedPanel.BodyTopCursor(this.plugin.CurrentSkin);
+            SkinnedPanel.TextCentered(
+                this.plugin.CurrentSkin,
+                $"{(overrideCount == 0 ? "Keep all options unchanged" : $"Return {overrideCount} override{(overrideCount == 1 ? string.Empty : "s")} to unchanged")} and reset emote behavior to inherit fallback for '{this.pendingResetVisualSetName}'?",
+                true);
+            SkinnedPanel.BottomButtonRow(this.plugin.CurrentSkin, 86 + RowGap + 80, ButtonHeight);
+            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_reset_visual_set", "RESET SET", new Vector2(86, ButtonHeight)))
+            {
+                this.ResetVisualSet(modDir, this.pendingResetVisualSetName);
+                this.pendingResetVisualSetName = string.Empty;
+                ImGui.CloseCurrentPopup();
+            }
+
+            SkinnedPanel.SameRow(RowGap);
+            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_reset_visual_set", "CANCEL", new Vector2(80, ButtonHeight)))
+            {
+                this.pendingResetVisualSetName = string.Empty;
+                ImGui.CloseCurrentPopup();
+            }
+
+            SkinnedPanel.EndPopup(this.plugin.CurrentSkin);
+        }
+
+        if (SkinnedPanel.BeginPopup(
+                this.plugin.CurrentSkin,
+                "delete_visual_set",
+                VisualSetConfirmSize,
+                VisualSetConfirmSize,
+                false,
+                null))
+        {
+            SkinnedPanel.Title(this.plugin.CurrentSkin, "Delete VFX set");
+            SkinnedPanel.BodyTopCursor(this.plugin.CurrentSkin);
+            SkinnedPanel.TextCentered(
+                this.plugin.CurrentSkin,
+                $"Delete '{this.pendingDeleteVisualSetName}'? Its current and saved playlist references will be cleared.",
+                true);
+            SkinnedPanel.BottomButtonRow(this.plugin.CurrentSkin, 80 + RowGap + 80, ButtonHeight);
+            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_delete_visual_set", "DELETE", new Vector2(80, ButtonHeight)))
+            {
+                this.DeleteVisualSet(modDir, this.pendingDeleteVisualSetName);
+                this.pendingDeleteVisualSetName = string.Empty;
+                ImGui.CloseCurrentPopup();
+            }
+
+            SkinnedPanel.SameRow(RowGap);
+            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_delete_visual_set", "CANCEL", new Vector2(80, ButtonHeight)))
+            {
+                this.pendingDeleteVisualSetName = string.Empty;
+                ImGui.CloseCurrentPopup();
+            }
+
+            SkinnedPanel.EndPopup(this.plugin.CurrentSkin);
+        }
+    }
+
+    private void ResetVisualSet(string modDir, string name)
+    {
+        var set = this.controller.VisualSetsForMod(modDir).FirstOrDefault(candidate =>
+            string.Equals(candidate.Name, name, StringComparison.OrdinalIgnoreCase));
+        if (set is null)
+        {
+            this.controller.SetStatus("VFX set no longer exists.");
+            return;
+        }
+
+        set.OptionSelections.Clear();
+        set.Emotes.Clear();
+        set.SuppressFallbackEmote = false;
+        if (this.SaveVisualSetFile(set))
+        {
+            this.controller.SetStatus(
+                $"Reset '{set.Name}': all options unchanged; emote inherits fallback.",
+                StatusNoticeSeverity.Success);
+        }
+    }
+
     private void DrawVisualSetEmoteCombo(float columnWidth, VisualSet set)
     {
         var modDir = VisualSetModDirectory(set, this.controller.EmoteSourceModDirectory);
         this.EnsureChangedItems(modDir);
-        if (!string.IsNullOrWhiteSpace(this.changedItemsError))
-            return;
-
+        var fallback = this.SelectedEmote(modDir);
         var emoteItems = this.changedItems.Where(item => item.IsEmote).ToList();
-        if (emoteItems.Count == 0)
-            return;
-
         var current = set.Emotes.Count > 0 ? set.Emotes[0] : null;
-        var comboLabel = current is null ? "(no emote)" : current.Name;
+        var inheritsFallback = current is null && !set.SuppressFallbackEmote;
+        var suppressesEmote = current is null && set.SuppressFallbackEmote;
+        var fallbackLabel = fallback is null ? "none configured" : fallback.Name;
+        var comboLabel = current is not null
+            ? current.Name
+            : suppressesEmote
+                ? "Do not play an emote"
+                : $"Inherit fallback — {fallbackLabel}";
+
         this.BeginVfxColumn(columnWidth);
-        ImGui.TextDisabled("set emote");
+        ImGui.TextUnformatted("Emote when this set starts");
         this.BeginVfxColumn(columnWidth);
         ImGui.SetNextItemWidth(columnWidth);
         if (ImGui.BeginCombo("##visual_set_emote", comboLabel))
         {
-            if (ImGui.Selectable("(no emote)", current is null))
+            if (ImGui.Selectable($"Inherit fallback — {fallbackLabel}", inheritsFallback))
             {
                 set.Emotes.Clear();
-                this.SaveVisualSetFile(set);
+                set.SuppressFallbackEmote = false;
+                if (this.SaveVisualSetFile(set))
+                {
+                    this.controller.SetStatus(
+                        $"'{set.Name}' now inherits the fallback emote.",
+                        StatusNoticeSeverity.Success);
+                }
             }
+
+            if (ImGui.Selectable("Do not play an emote", suppressesEmote))
+            {
+                set.Emotes.Clear();
+                set.SuppressFallbackEmote = true;
+                if (this.SaveVisualSetFile(set))
+                {
+                    this.controller.SetStatus(
+                        $"Emotes disabled for '{set.Name}'.",
+                        StatusNoticeSeverity.Success);
+                }
+            }
+
+            if (emoteItems.Count > 0)
+                ImGui.Separator();
 
             foreach (var item in emoteItems)
             {
                 var selected = current is not null && current.EmoteId == item.RowId;
                 if (ImGui.Selectable(item.DisplayName, selected))
                 {
+                    set.SuppressFallbackEmote = false;
                     set.Emotes =
                     [
                         new ModEmoteTrigger { EmoteId = item.RowId, Name = item.DisplayName },
                     ];
-                    this.SaveVisualSetFile(set);
+                    if (this.SaveVisualSetFile(set))
+                    {
+                        this.controller.SetStatus(
+                            $"Emote for '{set.Name}': {item.DisplayName}.",
+                            StatusNoticeSeverity.Success);
+                    }
                 }
 
                 if (selected)
@@ -823,6 +1641,17 @@ public sealed class SetupPopup : IDisposable
             }
 
             ImGui.EndCombo();
+        }
+
+        if (!string.IsNullOrWhiteSpace(this.changedItemsError))
+        {
+            this.BeginVfxColumn(columnWidth);
+            ImGui.TextDisabled($"Mod emote list unavailable: {this.changedItemsError}");
+        }
+        else if (emoteItems.Count == 0)
+        {
+            this.BeginVfxColumn(columnWidth);
+            ImGui.TextDisabled("No explicit emotes found; inherit or disable is still available.");
         }
     }
 
@@ -861,12 +1690,38 @@ public sealed class SetupPopup : IDisposable
             this.controller.SetStatus($"Refreshed VFX options: {this.visualGroups.Count} groups.");
     }
 
+    private bool MatchesVisualOptionFilter(string group, PenumbraOptionGroup optionGroup, VisualSet set)
+    {
+        var filter = this.visualOptionFilter.Trim();
+        if (string.IsNullOrWhiteSpace(filter))
+            return true;
+
+        if (group.Contains(filter, StringComparison.OrdinalIgnoreCase)
+            || optionGroup.Type.ToString().Contains(filter, StringComparison.OrdinalIgnoreCase)
+            || optionGroup.Options.Any(option => option.Contains(filter, StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        return set.OptionSelections.TryGetValue(group, out var selected)
+            && !string.IsNullOrWhiteSpace(selected)
+            && selected.Contains(filter, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool HasVisualOverride(VisualSet set, string group)
+        => set.OptionSelections.TryGetValue(group, out var selected)
+            && !string.IsNullOrWhiteSpace(selected);
+
     private void ResetVisualSetEditor()
     {
         this.creatingVisualSet = false;
         this.focusVisualSetName = false;
         this.selectedVisualSetName = string.Empty;
         this.visualSetNameBuffer = string.Empty;
+        this.visualOptionFilter = string.Empty;
+        this.pendingResetVisualSetName = string.Empty;
+        this.pendingDeleteVisualSetName = string.Empty;
+        this.showOnlyOverriddenVisualGroups = false;
         this.visualGroupsModDir = string.Empty;
         this.visualGroups = new Dictionary<string, PenumbraOptionGroup>();
         this.visualGroupsError = string.Empty;
@@ -882,9 +1737,17 @@ public sealed class SetupPopup : IDisposable
             return;
 
         var first = this.controller.VisualSetsForMod(modDir).FirstOrDefault();
-        this.selectedVisualSetName = first?.Name ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(this.visualSetNameBuffer))
-            this.visualSetNameBuffer = this.selectedVisualSetName;
+        if (first is null)
+        {
+            this.creatingVisualSet = true;
+            this.focusVisualSetName = true;
+            this.selectedVisualSetName = string.Empty;
+            this.visualSetNameBuffer = string.Empty;
+            return;
+        }
+
+        this.selectedVisualSetName = first.Name;
+        this.visualSetNameBuffer = this.selectedVisualSetName;
     }
 
     private VisualSet? SelectedVisualSet(string modDir)
@@ -898,23 +1761,32 @@ public sealed class SetupPopup : IDisposable
         var name = this.visualSetNameBuffer.Trim();
         if (string.IsNullOrWhiteSpace(name))
         {
-            this.controller.SetStatus("Enter a visual set name first.");
+            this.controller.SetStatus("Enter a VFX set name first.");
+            return;
+        }
+
+        if (XivAmpController.IsVisualSetDisabled(name))
+        {
+            this.controller.SetStatus("That VFX set name is reserved for the USE MOD DEFAULTS playlist option.");
             return;
         }
 
         var selected = this.SelectedVisualSet(modDir);
         var oldName = selected?.Name ?? string.Empty;
         var isRename = !string.IsNullOrWhiteSpace(oldName)
-            && !string.Equals(oldName, name, StringComparison.OrdinalIgnoreCase);
+            && !string.Equals(oldName, name, StringComparison.Ordinal);
         if (this.creatingVisualSet && this.plugin.VisualSets.Exists(name, modDir))
         {
-            this.controller.SetStatus($"A visual set named '{name}' already exists.");
+            this.controller.SetStatus($"A VFX set named '{name}' already exists.");
             return;
         }
 
-        if (!this.creatingVisualSet && isRename && this.plugin.VisualSets.Exists(name, modDir))
+        if (!this.creatingVisualSet
+            && isRename
+            && !string.Equals(oldName, name, StringComparison.OrdinalIgnoreCase)
+            && this.plugin.VisualSets.Exists(name, modDir))
         {
-            this.controller.SetStatus($"A visual set named '{name}' already exists.");
+            this.controller.SetStatus($"A VFX set named '{name}' already exists.");
             return;
         }
 
@@ -935,17 +1807,25 @@ public sealed class SetupPopup : IDisposable
         this.creatingVisualSet = false;
         this.focusVisualSetName = false;
         this.plugin.Save();
-        this.controller.SetStatus(savedPlaylists.Success
-            ? $"Saved visual set '{name}'."
-            : $"Saved visual set '{name}', but saved playlists may need cleanup.");
+        var successMessage = string.IsNullOrWhiteSpace(oldName)
+            ? $"Created VFX set '{name}'."
+            : isRename
+                ? $"Renamed VFX set '{oldName}' to '{name}'."
+                : $"Saved VFX set '{name}'.";
+        this.controller.SetStatus(
+            savedPlaylists.Success
+                ? successMessage
+                : $"{successMessage.TrimEnd('.')} but saved playlists may need cleanup.",
+            savedPlaylists.Success ? StatusNoticeSeverity.Success : StatusNoticeSeverity.Warning);
     }
 
-    private void DeleteSelectedVisualSet(string modDir)
+    private void DeleteVisualSet(string modDir, string name)
     {
-        var set = this.SelectedVisualSet(modDir);
+        var set = this.controller.VisualSetsForMod(modDir).FirstOrDefault(candidate =>
+            string.Equals(candidate.Name, name, StringComparison.OrdinalIgnoreCase));
         if (set is null)
         {
-            this.controller.SetStatus("Choose a visual set first.");
+            this.controller.SetStatus("VFX set no longer exists.");
             return;
         }
 
@@ -953,21 +1833,23 @@ public sealed class SetupPopup : IDisposable
         {
             if (!this.plugin.VisualSets.Delete(set.Name, modDir))
             {
-                this.controller.SetStatus("Visual set no longer exists.");
+                this.controller.SetStatus("VFX set no longer exists.");
                 return;
             }
         }
         catch (Exception ex)
         {
             Plugin.Log.Error(ex, "Could not delete visual set {Name}.", set.Name);
-            this.controller.SetStatus($"Could not delete visual set '{set.Name}': {ex.Message}");
+            this.controller.SetStatus($"Could not delete VFX set '{set.Name}': {ex.Message}");
             return;
         }
 
+        var activePlaylistChanged = false;
         if (this.ActivePlaylistUsesVisualMod(modDir)
             && string.Equals(this.plugin.Configuration.DefaultVisualSetName, set.Name, StringComparison.OrdinalIgnoreCase))
         {
             this.plugin.Configuration.DefaultVisualSetName = string.Empty;
+            activePlaylistChanged = true;
         }
 
         if (this.ActivePlaylistUsesVisualMod(modDir))
@@ -975,7 +1857,10 @@ public sealed class SetupPopup : IDisposable
             foreach (var entry in this.plugin.Configuration.Playlist)
             {
                 if (string.Equals(entry.VisualSetName, set.Name, StringComparison.OrdinalIgnoreCase))
+                {
                     entry.VisualSetName = string.Empty;
+                    activePlaylistChanged = true;
+                }
             }
         }
 
@@ -1002,6 +1887,8 @@ public sealed class SetupPopup : IDisposable
 
             return changed;
         });
+        if (activePlaylistChanged && !savedPlaylists.Success)
+            this.controller.MarkActivePlaylistModified();
 
         this.selectedVisualSetName = string.Empty;
         this.visualSetNameBuffer = string.Empty;
@@ -1009,17 +1896,21 @@ public sealed class SetupPopup : IDisposable
         this.focusVisualSetName = false;
         this.EnsureSelectedVisualSet(modDir);
         this.plugin.Save();
-        this.controller.SetStatus(savedPlaylists.Success
-            ? $"Deleted visual set '{set.Name}'."
-            : $"Deleted visual set '{set.Name}', but saved playlists may need cleanup.");
+        this.controller.SetStatus(
+            savedPlaylists.Success
+                ? $"Deleted VFX set '{set.Name}'."
+                : $"Deleted VFX set '{set.Name}', but saved playlists may need cleanup.",
+            savedPlaylists.Success ? StatusNoticeSeverity.Success : StatusNoticeSeverity.Warning);
     }
 
     private Result<int> RenameVisualSetReferences(string oldName, string newName, string modDir)
     {
+        var activePlaylistChanged = false;
         if (this.ActivePlaylistUsesVisualMod(modDir)
             && string.Equals(this.plugin.Configuration.DefaultVisualSetName, oldName, StringComparison.OrdinalIgnoreCase))
         {
             this.plugin.Configuration.DefaultVisualSetName = newName;
+            activePlaylistChanged = true;
         }
 
         if (this.ActivePlaylistUsesVisualMod(modDir))
@@ -1027,11 +1918,14 @@ public sealed class SetupPopup : IDisposable
             foreach (var entry in this.plugin.Configuration.Playlist)
             {
                 if (string.Equals(entry.VisualSetName, oldName, StringComparison.OrdinalIgnoreCase))
+                {
                     entry.VisualSetName = newName;
+                    activePlaylistChanged = true;
+                }
             }
         }
 
-        return this.plugin.PlaylistPresets.RewriteAll(preset =>
+        var savedPlaylists = this.plugin.PlaylistPresets.RewriteAll(preset =>
         {
             if (!PlaylistUsesVisualMod(preset, modDir))
                 return false;
@@ -1054,6 +1948,10 @@ public sealed class SetupPopup : IDisposable
 
             return changed;
         });
+        if (activePlaylistChanged && !savedPlaylists.Success)
+            this.controller.MarkActivePlaylistModified();
+
+        return savedPlaylists;
     }
 
     private bool ActivePlaylistUsesVisualMod(string modDir)
@@ -1077,7 +1975,7 @@ public sealed class SetupPopup : IDisposable
         catch (Exception ex)
         {
             Plugin.Log.Error(ex, "Could not save visual set {Name}.", set.Name);
-            this.controller.SetStatus($"Could not save visual set '{set.Name}': {ex.Message}");
+            this.controller.SetStatus($"Could not save VFX set '{set.Name}': {ex.Message}");
             return false;
         }
     }
@@ -1094,37 +1992,18 @@ public sealed class SetupPopup : IDisposable
 
         this.Section("fallback emote", columnWidth);
         this.BeginSetupColumn();
-
-        if (!string.IsNullOrWhiteSpace(this.changedItemsError))
-        {
-            ImGui.TextDisabled(this.changedItemsError);
-            return;
-        }
-
-        if (this.changedItems.Count == 0)
-        {
-            ImGui.TextDisabled("Penumbra reports no changed items for this mod.");
-            return;
-        }
+        ImGui.TextWrapped("Used when a track has no VFX set, or when its VFX set inherits this fallback.");
 
         var modDirKey = modDir;
         var emoteItems = this.changedItems.Where(item => item.IsEmote).ToList();
-
         this.BeginSetupColumn();
-        if (emoteItems.Count == 0)
-        {
-            ImGui.TextDisabled("No identifiable emote among this mod's changed items.");
-            return;
-        }
-
-        // Single dropdown: "(do not start)" or one of the mod's emotes, fired on play.
-        const string noneLabel = "(do not start an emote)";
+        const string noneLabel = "No fallback emote";
         var current = this.SelectedEmote(modDirKey);
         var comboLabel = current is null ? noneLabel : current.Name;
 
-        ImGui.TextDisabled("play emote");
-        SkinnedPanel.SameRow(RowGap);
-        ImGui.SetNextItemWidth(MathF.Max(150, columnWidth - 80));
+        ImGui.TextUnformatted("Fallback emote");
+        this.BeginSetupColumn();
+        ImGui.SetNextItemWidth(columnWidth);
         if (ImGui.BeginCombo("##playemote", comboLabel))
         {
             if (ImGui.Selectable(noneLabel, current is null))
@@ -1141,6 +2020,17 @@ public sealed class SetupPopup : IDisposable
             }
 
             ImGui.EndCombo();
+        }
+
+        if (!string.IsNullOrWhiteSpace(this.changedItemsError))
+        {
+            this.BeginSetupColumn();
+            ImGui.TextDisabled($"Mod emote list unavailable: {this.changedItemsError}");
+        }
+        else if (emoteItems.Count == 0)
+        {
+            this.BeginSetupColumn();
+            ImGui.TextDisabled("No emotes found in this mod. An existing fallback can still be cleared.");
         }
     }
 
@@ -1159,7 +2049,7 @@ public sealed class SetupPopup : IDisposable
             new ModEmoteTrigger { EmoteId = item.RowId, Name = item.DisplayName },
         ];
         this.plugin.Save();
-        this.controller.SetStatus($"Play emote: {item.DisplayName} (id {item.RowId}).");
+        this.controller.SetStatus($"Fallback emote: {item.DisplayName}.", StatusNoticeSeverity.Success);
     }
 
     private void ClearModEmote(string modDir)
@@ -1167,7 +2057,7 @@ public sealed class SetupPopup : IDisposable
         if (this.plugin.Configuration.ModEmoteSets.Remove(modDir))
         {
             this.plugin.Save();
-            this.controller.SetStatus("Play emote: none.");
+            this.controller.SetStatus("Fallback emote disabled.", StatusNoticeSeverity.Success);
         }
     }
 
@@ -1190,51 +2080,27 @@ public sealed class SetupPopup : IDisposable
     private static string VisualSetModDirectory(VisualSet set, string fallback)
         => !string.IsNullOrWhiteSpace(set.ModDirectory) ? set.ModDirectory : fallback;
 
-    private void DrawContacts(float columnWidth)
+    private void DrawContactLogo(string id, ContactLogo logo, Vector2 position, string link, string tooltip)
     {
-        this.Section("contacts", columnWidth);
-        this.EnsureContactLogosLoaded();
-
-        var discordSize = this.discordLogo?.Size ?? Vector2.Zero;
-        var nRootSize = this.nRootLogo?.Size ?? Vector2.Zero;
-        var totalWidth = discordSize.X + nRootSize.X + (this.discordLogo is not null && this.nRootLogo is not null ? RowGap : 0);
-        if (totalWidth <= 0)
-            return;
-
-        SkinnedPanel.ButtonRow(this.plugin.CurrentSkin, totalWidth);
-        if (this.DrawContactLogo("##discord_contact", this.discordLogo, null) && this.nRootLogo is not null)
-            SkinnedPanel.SameRow(RowGap);
-
-        this.DrawContactLogo("##nroot_contact", this.nRootLogo, "Join the //n_root Discord");
-    }
-
-    private bool DrawContactLogo(string id, ContactLogo? logo, string? tooltip)
-    {
-        if (logo is null)
-            return false;
-
-        var pos = ImGui.GetCursorScreenPos();
-        var clickable = tooltip is not null;
-        if (ImGui.InvisibleButton(id, logo.Size) && clickable)
-            Dalamud.Utility.Util.OpenLink(Plugin.DiscordUrl);
+        ImGui.SetCursorScreenPos(position);
+        if (ImGui.InvisibleButton(id, logo.Size))
+            Dalamud.Utility.Util.OpenLink(link);
 
         var hovered = ImGui.IsItemHovered();
-        if (hovered && clickable)
+        if (hovered)
             ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
 
-        var tint = hovered && clickable ? Vector4.One : new Vector4(0.86f, 0.86f, 0.9f, 1);
+        var tint = hovered ? Vector4.One : new Vector4(0.86f, 0.86f, 0.9f, 1);
         ImGui.GetWindowDrawList().AddImage(
             logo.Texture.Handle,
-            pos,
-            pos + logo.Size,
+            position,
+            position + logo.Size,
             Vector2.Zero,
             Vector2.One,
             ImGui.GetColorU32(tint));
 
-        if (hovered && tooltip is not null)
+        if (hovered)
             ImGui.SetTooltip(tooltip);
-
-        return true;
     }
 
     // Don't ask why I don't just load these at startup like normal human being...
@@ -1244,11 +2110,11 @@ public sealed class SetupPopup : IDisposable
             return;
 
         this.contactLogosLoaded = true;
-        this.discordLogo = LoadContactLogo("discord.png");
         this.nRootLogo = LoadContactLogo("n_root.png");
+        this.koFiLogo = LoadContactLogo("kofi.png", 18);
     }
 
-    private static ContactLogo? LoadContactLogo(string fileName)
+    private static ContactLogo? LoadContactLogo(string fileName, float? displayHeight = null)
     {
         var assembly = Assembly.GetExecutingAssembly();
         var pluginDirectory = Path.GetDirectoryName(assembly.Location) ?? string.Empty;
@@ -1258,7 +2124,7 @@ public sealed class SetupPopup : IDisposable
             try
             {
                 using var stream = File.OpenRead(path);
-                return LoadContactLogo(stream, fileName);
+                return LoadContactLogo(stream, fileName, displayHeight);
             }
             catch (Exception ex)
             {
@@ -1273,7 +2139,7 @@ public sealed class SetupPopup : IDisposable
 
         try
         {
-            return LoadContactLogo(resource, fileName);
+            return LoadContactLogo(resource, fileName, displayHeight);
         }
         catch (Exception ex)
         {
@@ -1282,14 +2148,18 @@ public sealed class SetupPopup : IDisposable
         }
     }
 
-    private static ContactLogo LoadContactLogo(Stream stream, string fileName)
+    private static ContactLogo LoadContactLogo(Stream stream, string fileName, float? displayHeight)
     {
         var image = ImageResult.FromStream(stream, ColorComponents.RedGreenBlueAlpha);
         var texture = Plugin.TextureProvider.CreateFromRaw(
             RawImageSpecification.Rgba32(image.Width, image.Height),
             image.Data,
             $"xivAMP contact {fileName}");
-        return new ContactLogo(texture, new Vector2(image.Width, image.Height));
+        var size = new Vector2(image.Width, image.Height);
+        if (displayHeight is > 0)
+            size *= displayHeight.Value / size.Y;
+
+        return new ContactLogo(texture, size);
     }
 
     private IEnumerable<PenumbraMod> FilteredMods()
@@ -1313,17 +2183,36 @@ public sealed class SetupPopup : IDisposable
         this.plugin.Configuration.SelectedSkinPath = path;
         this.plugin.Save();
         this.plugin.LoadConfiguredSkin();
+        if (string.IsNullOrWhiteSpace(this.plugin.Configuration.SelectedSkinPath))
+        {
+            this.controller.SetStatus("The selected skin could not be loaded; using the built-in skin.", StatusNoticeSeverity.Warning);
+        }
+        else
+        {
+            this.controller.SetStatus($"Loaded skin '{Path.GetFileNameWithoutExtension(path)}'.", StatusNoticeSeverity.Success);
+        }
     }
 
-    private bool ToggleButton(string label, bool enabled, Vector2 size)
+    private enum SettingsPage
     {
-        return SkinnedPanel.Button(
-            this.plugin.CurrentSkin,
-            $"##toggle_{label}",
-            label,
-            size,
-            enabled);
+        General,
+        Playback,
+        Sources,
+        PlaylistVfx,
     }
+
+    private enum SourceChangeKind
+    {
+        MusicMod,
+        AnimationMod,
+        DualMode,
+    }
+
+    private readonly record struct PendingSourceChange(
+        SourceChangeKind Kind,
+        string Directory,
+        bool Enabled,
+        string Description);
 
     private sealed class ContactLogo(IDalamudTextureWrap texture, Vector2 size) : IDisposable
     {

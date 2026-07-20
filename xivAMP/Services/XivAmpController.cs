@@ -13,6 +13,7 @@ public sealed class XivAmpController
     private IReadOnlyList<PenumbraMod> mods = [];
     private IReadOnlyDictionary<string, PenumbraOptionGroup> groups = new Dictionary<string, PenumbraOptionGroup>();
     private bool dataLoaded;
+    private string status = "Ready";
 
     // True while the mod's "on play" emote has already been fired for the current playback
     // session, so auto-advancing between tracks doesn't restart it. Reset on stop/pause/etc.
@@ -27,7 +28,21 @@ public sealed class XivAmpController
         this.NormalizePlaylistEntries();
     }
 
-    public string Status { get; private set; } = "Ready";
+    /// <summary>
+    /// The latest plain-text status. Kept for existing consumers; new UI should prefer
+    /// <see cref="Notice"/> for severity and change tracking.
+    /// </summary>
+    public string Status
+    {
+        get => this.status;
+        private set => this.UpdateStatus(value, InferStatusSeverity(value));
+    }
+
+    public StatusNotice Notice { get; private set; } = new(
+        "Ready",
+        StatusNoticeSeverity.Info,
+        DateTimeOffset.UtcNow,
+        0);
 
     public IReadOnlyList<PenumbraMod> Mods
     {
@@ -138,7 +153,7 @@ public sealed class XivAmpController
             return "PLAYLIST DEFAULT";
 
         if (IsVisualSetDisabled(name))
-            return "VFX OFF";
+            return "USE MOD DEFAULTS";
 
         return name;
     }
@@ -215,10 +230,15 @@ public sealed class XivAmpController
                 : "Refreshed options.";
     }
 
-    public void SelectMod(string directory)
+    public bool SelectMod(string directory)
     {
+        if (string.Equals(this.plugin.Configuration.SelectedModDirectory, directory, StringComparison.Ordinal))
+            return true;
+
         var previousSource = this.EmoteSourceModDirectory;
-        this.ResetActiveTrack("Reset previous mod option.", false);
+        if (!this.ResetActiveTrack("Reset previous mod option.", false))
+            return false;
+
         this.shuffleHistory.Clear();
         this.ClearActivePlaylistPreset();
         this.plugin.Configuration.SelectedModDirectory = directory;
@@ -229,11 +249,12 @@ public sealed class XivAmpController
         this.plugin.Save();
         this.audioMetadata.InvalidateCache();
         this.ReloadGroups();
+        return true;
     }
 
     private void ClearVisualSelectionIfSourceChanged(string previousSource)
     {
-        if (string.Equals(previousSource, this.EmoteSourceModDirectory, StringComparison.Ordinal))
+        if (StorageScope.SameMod(previousSource, this.EmoteSourceModDirectory))
             return;
 
         this.plugin.Configuration.DefaultVisualSetName = string.Empty;
@@ -435,18 +456,20 @@ public sealed class XivAmpController
         if (set is null)
             return string.IsNullOrWhiteSpace(requestedName)
                 ? string.Empty
-                : $"visual set '{requestedName}' not found";
+                : $"VFX set '{requestedName}' not found";
 
         var modDir = VisualSetModDirectory(set);
         if (string.IsNullOrWhiteSpace(modDir))
-            return $"visual set '{set.Name}' has no mod";
+            return $"VFX set '{set.Name}' has no mod";
 
+        // An empty set is valid: it can be used only for emote behavior, or deliberately
+        // leave every visual option unchanged after RESET SET.
         if (set.OptionSelections.Count == 0)
-            return $"visual set '{set.Name}' has no options";
+            return string.Empty;
 
         var settings = this.plugin.Penumbra.GetAvailableSettings(modDir);
         if (!settings.Success || settings.Value is null)
-            return $"visual set '{set.Name}': {settings.Error}";
+            return $"VFX set '{set.Name}': {settings.Error}";
 
         var valid = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var invalid = 0;
@@ -463,7 +486,7 @@ public sealed class XivAmpController
         }
 
         if (valid.Count == 0)
-            return $"visual set '{set.Name}' has no valid options";
+            return $"VFX set '{set.Name}' has no valid options";
 
         var result = this.plugin.Penumbra.ApplyOptions(
             objectIndex,
@@ -471,13 +494,13 @@ public sealed class XivAmpController
             valid,
             temporary: this.plugin.Configuration.UseTemporarySettings,
             redraw: false,
-            label: $"visual set '{set.Name}'");
+            label: $"VFX set '{set.Name}'");
         if (!result.Success)
             return result.Error;
 
         return invalid == 0
             ? string.Empty
-            : $"visual set '{set.Name}' skipped {invalid} missing option{(invalid == 1 ? string.Empty : "s")}";
+            : $"VFX set '{set.Name}' skipped {invalid} missing option{(invalid == 1 ? string.Empty : "s")}";
     }
 
     private string ApplyVisualDefaults(int objectIndex)
@@ -500,7 +523,7 @@ public sealed class XivAmpController
 
         var settings = this.plugin.Penumbra.GetAvailableSettings(modDir);
         if (!settings.Success || settings.Value is null)
-            return $"VFX OFF: {settings.Error}";
+            return $"Mod defaults: {settings.Error}";
 
         var defaults = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var missing = 0;
@@ -518,7 +541,7 @@ public sealed class XivAmpController
         }
 
         if (defaults.Count == 0)
-            return missing == 0 ? string.Empty : "VFX OFF found no default options";
+            return missing == 0 ? string.Empty : "Mod defaults found no default options";
 
         var result = this.plugin.Penumbra.ApplyOptions(
             objectIndex,
@@ -526,13 +549,13 @@ public sealed class XivAmpController
             defaults,
             temporary: this.plugin.Configuration.UseTemporarySettings,
             redraw: false,
-            label: "VFX OFF");
+            label: "mod defaults");
         if (!result.Success)
             return result.Error;
 
         return missing == 0
             ? string.Empty
-            : $"VFX OFF skipped {missing} missing default{(missing == 1 ? string.Empty : "s")}";
+            : $"Mod defaults skipped {missing} missing default{(missing == 1 ? string.Empty : "s")}";
     }
 
     private VisualSet? ResolveVisualSet(PlaylistEntry entry, out bool disabled)
@@ -567,6 +590,9 @@ public sealed class XivAmpController
 
         var modDir = disabled ? string.Empty : set is null ? this.EmoteSourceModDirectory : VisualSetModDirectory(set);
         var emotes = set?.Emotes;
+        if (set?.SuppressFallbackEmote == true && (emotes is null || emotes.Count == 0))
+            return;
+
         if ((emotes is null || emotes.Count == 0)
             && !string.IsNullOrWhiteSpace(modDir)
             && this.plugin.Configuration.ModEmoteSets.TryGetValue(modDir, out var fallback))
@@ -863,7 +889,9 @@ public sealed class XivAmpController
             return false;
         }
 
-        this.ResetActiveTrack("Stopped current playlist.", false);
+        if (!this.ResetActiveTrack("Stopped current playlist.", false))
+            return false;
+
         this.shuffleHistory.Clear();
         this.plugin.Configuration.SelectedModDirectory = preset.SelectedModDirectory;
         this.plugin.Configuration.DualSourceMode = preset.DualSourceMode;
@@ -1017,6 +1045,97 @@ public sealed class XivAmpController
 
     public void SetStatus(string status)
         => this.Status = status;
+
+    /// <summary>
+    /// Publish a status with an explicit severity when wording alone would be ambiguous.
+    /// </summary>
+    public void SetStatus(string status, StatusNoticeSeverity severity)
+        => this.UpdateStatus(status, severity);
+
+    private void UpdateStatus(string status, StatusNoticeSeverity severity)
+    {
+        this.status = status ?? string.Empty;
+        this.Notice = new StatusNotice(
+            this.status,
+            severity,
+            DateTimeOffset.UtcNow,
+            unchecked(this.Notice.Version + 1));
+    }
+
+    private static StatusNoticeSeverity InferStatusSeverity(string status)
+    {
+        if (string.IsNullOrWhiteSpace(status))
+            return StatusNoticeSeverity.Info;
+
+        var message = status.Trim();
+        if (StartsWithAny(
+                message,
+                "Error:",
+                "Could not ",
+                "Failed ",
+                "Penumbra is not available",
+                "Penumbra could not ",
+                "Penumbra rejected ")
+            || ContainsAny(message, "; could not ", "; failed ", " has an empty option"))
+        {
+            return StatusNoticeSeverity.Error;
+        }
+
+        if (StartsWithAny(
+                message,
+                "Choose ",
+                "Enter ",
+                "No ",
+                "Select ",
+                "That ",
+                "The selected ",
+                "This mod has no ",
+                "Local player is not available",
+                "Playlist is empty",
+                "End of playlist",
+                "Saved playlist no longer exists",
+                "VFX set no longer exists")
+            || ContainsAny(
+                message,
+                " already exists",
+                " already contains",
+                " no longer exists",
+                " not found",
+                " missing option",
+                " may prevent ",
+                " requires single selection",
+                " visual-only"))
+        {
+            return StatusNoticeSeverity.Warning;
+        }
+
+        if (StartsWithAny(
+                message,
+                "Added ",
+                "Applied ",
+                "Cloned ",
+                "Cropped ",
+                "Deleted ",
+                "Loaded ",
+                "Refreshed ",
+                "Removed ",
+                "Renamed ",
+                "Reset ",
+                "Saved ",
+                "Stopped ",
+                "Playlist cleared"))
+        {
+            return StatusNoticeSeverity.Success;
+        }
+
+        return StatusNoticeSeverity.Info;
+    }
+
+    private static bool StartsWithAny(string value, params string[] prefixes)
+        => prefixes.Any(prefix => value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+
+    private static bool ContainsAny(string value, params string[] fragments)
+        => fragments.Any(fragment => value.Contains(fragment, StringComparison.OrdinalIgnoreCase));
 
     public void MarkActivePlaylistModified()
     {

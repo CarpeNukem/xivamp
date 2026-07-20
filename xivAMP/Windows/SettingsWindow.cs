@@ -8,6 +8,7 @@ namespace xivAMP.Windows;
 public sealed class SettingsWindow : Window
 {
     private static readonly Vector2 MinSize = new(405, 305);
+    private const float NavigationHeight = 26;
 
     private readonly Plugin plugin;
     private readonly SetupPopup panel;
@@ -61,12 +62,34 @@ public sealed class SettingsWindow : Window
                 this.IsOpen = false;
 
             var bodyTop = SkinnedPanel.ContentCursorScreenPosition(this.plugin.CurrentSkin) + new Vector2(0, 16);
-            var bodyWidth = SkinnedPanel.ContentWidth(this.plugin.CurrentSkin);
-            var bodyHeight = MathF.Max(48, SkinnedPanel.ContentBottomY(this.plugin.CurrentSkin) - bodyTop.Y);
+            var availableWidth = SkinnedPanel.ContentWidth(this.plugin.CurrentSkin);
+            var scrollbarGutter = MathF.Ceiling(ImGui.GetStyle().ScrollbarSize);
+            var columnWidth = MathF.Min(
+                SetupPopup.SetupColumnTargetWidth,
+                MathF.Max(1, availableWidth - scrollbarGutter));
+            SkinnedPanel.CenterNextItem(this.plugin.CurrentSkin, columnWidth);
+            var columnLeft = ImGui.GetCursorScreenPos().X;
+            var childWidth = MathF.Min(availableWidth, columnWidth + scrollbarGutter);
+            bodyTop.X = columnLeft;
+            this.panel.ConfigureSettingsLayout(columnLeft, columnWidth);
+            var contentBottom = SkinnedPanel.ContentBottomY(this.plugin.CurrentSkin);
             ImGui.SetCursorScreenPos(bodyTop);
-            ImGui.BeginChild("##settings_body", new Vector2(bodyWidth, bodyHeight));
-            this.panel.DrawSettings();
+            this.panel.DrawSettingsNavigation();
+
+            var scrollTop = bodyTop + new Vector2(0, NavigationHeight);
+            var reservedHeight = NavigationHeight + WindowStatusFooter.ReservedHeight;
+            var availableHeight = MathF.Max(48 + reservedHeight, contentBottom - bodyTop.Y);
+            var bodyHeight = MathF.Max(48, availableHeight - reservedHeight);
+            ImGui.SetCursorScreenPos(scrollTop);
+            ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
+            var drawBody = ImGui.BeginChild(this.panel.SettingsScrollId, new Vector2(childWidth, bodyHeight));
+            ImGui.PopStyleVar();
+            if (drawBody)
+                this.panel.DrawSettings();
             ImGui.EndChild();
+            this.panel.DrawSettingsFooter(
+                scrollTop + new Vector2(0, bodyHeight + WindowStatusFooter.Gap),
+                columnWidth);
             SkinnedPanel.EndWindowBody(this.plugin.CurrentSkin);
         }
         catch (Exception ex)

@@ -5,7 +5,9 @@ namespace xivAMP;
 [Serializable]
 public sealed class Configuration : IPluginConfiguration
 {
-    public int Version { get; set; } = 1;
+    public const int CurrentVersion = 2;
+
+    public int Version { get; set; } = CurrentVersion;
 
     public string SelectedModDirectory { get; set; } = string.Empty;
 
@@ -81,6 +83,12 @@ public sealed class Configuration : IPluginConfiguration
 
     public float AddPopupHeight { get; set; } = 360;
 
+    public bool HasAddPopupPosition { get; set; }
+
+    public float AddPopupX { get; set; }
+
+    public float AddPopupY { get; set; }
+
     public float TrackPropertiesPopupWidth { get; set; } = 455;
 
     public float TrackPropertiesPopupHeight { get; set; } = 170;
@@ -140,6 +148,12 @@ public sealed class VisualSet
     public string ModDirectory { get; set; } = string.Empty;
 
     public Dictionary<string, string> OptionSelections { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// When true and <see cref="Emotes"/> is empty, this set explicitly suppresses the
+    /// mod-level fallback emote. False preserves the legacy behavior of inheriting it.
+    /// </summary>
+    public bool SuppressFallbackEmote { get; set; }
 
     public List<ModEmoteTrigger> Emotes { get; set; } = [];
 }

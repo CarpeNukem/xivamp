@@ -17,6 +17,7 @@ public sealed class Plugin : IDalamudPlugin
     private const string CommandName = "/xivamp";
     private const string ShortCommandName = "/xamp";
     internal const string DiscordUrl = "https://discord.gg/kxZMbP3C5B";
+    internal const string KoFiUrl = "https://ko-fi.com/carpenukem";
 
     private readonly FileDialogManager fileDialogManager = new();
     private readonly XivAmpController controller;
@@ -29,6 +30,7 @@ public sealed class Plugin : IDalamudPlugin
     public Plugin()
     {
         this.Configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        this.MigrateConfigurationLayout();
         var configDirectory = PluginInterface.GetPluginConfigDirectory();
         this.PlaylistPresets = new PlaylistPresetStorage(configDirectory, Log);
         this.VisualSets = new VisualSetStorage(configDirectory, Log);
@@ -109,6 +111,8 @@ public sealed class Plugin : IDalamudPlugin
     internal PenumbraService Penumbra { get; }
 
     internal EmoteService Emotes { get; }
+
+    internal XivAmpController Controller => this.controller;
 
     internal WinampSkin CurrentSkin { get; private set; }
 
@@ -256,6 +260,7 @@ public sealed class Plugin : IDalamudPlugin
         if (this.Configuration.PlaylistWindowVisible)
             this.PlaylistWindow.IsOpen = true;
 
+        this.VfxSetsWindow.IsOpen = false;
         this.SettingsWindow.IsOpen = true;
     }
 
@@ -284,7 +289,10 @@ public sealed class Plugin : IDalamudPlugin
         if (!this.playerWindow.IsOpen)
             this.playerWindow.IsOpen = true;
 
-        this.SettingsWindow.IsOpen = !this.SettingsWindow.IsOpen;
+        var opening = !this.SettingsWindow.IsOpen;
+        this.SettingsWindow.IsOpen = opening;
+        if (opening)
+            this.VfxSetsWindow.IsOpen = false;
     }
 
     internal void OpenSettingsWindow()
@@ -292,7 +300,21 @@ public sealed class Plugin : IDalamudPlugin
         if (!this.playerWindow.IsOpen)
             this.playerWindow.IsOpen = true;
 
+        this.VfxSetsWindow.IsOpen = false;
         this.SettingsWindow.IsOpen = true;
+    }
+
+    private void MigrateConfigurationLayout()
+    {
+        if (this.Configuration.Version >= Configuration.CurrentVersion)
+            return;
+
+        // The former single-page settings panel encouraged tall saved window sizes. The
+        // tabbed layout is intentionally compact, so trim that legacy height once while
+        // continuing to respect any resizing the user does after this migration.
+        this.Configuration.SetupPopupHeight = Math.Clamp(this.Configuration.SetupPopupHeight, 305, 340);
+        this.Configuration.Version = Configuration.CurrentVersion;
+        PluginInterface.SavePluginConfig(this.Configuration);
     }
 
     private void MigrateSavedPlaylistsToFiles()

@@ -6,7 +6,7 @@ namespace xivAMP.Skin;
 public static class SkinnedPanel
 {
     private const int ColorCount = 12;
-    private const int VarCount = 7;
+    private const int VarCount = 8;
     private const float TitleHeight = 20;
     private const float LeftChrome = 11;
     private const float RightChrome = 8;
@@ -111,12 +111,14 @@ public static class SkinnedPanel
         var closeSize = new Vector2(9, 9);
         var hovered = IsInRect(ImGui.GetIO().MousePos, closePos, closePos + closeSize);
 
+        PushFullWindowClip(pos, size);
         if (!SkinRenderer.DrawSprite(skin, "GEN_CLOSE_SELECTED", closePos, closeSize))
         {
             var drawList = ImGui.GetWindowDrawList();
             drawList.AddRectFilled(closePos, closePos + closeSize, ImGui.GetColorU32(skin.GenColors.ItemBackground));
             drawList.AddRect(closePos, closePos + closeSize, ImGui.GetColorU32(skin.GenColors.Divider));
         }
+        ImGui.PopClipRect();
 
         if (hovered)
             ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
@@ -227,9 +229,15 @@ public static class SkinnedPanel
         if (size.X > width)
         {
             if (disabled)
-                ImGui.TextDisabled(text);
-            else
+            {
+                ImGui.PushStyleColor(ImGuiCol.Text, Lerp(skin.GenColors.WindowText, skin.GenColors.Divider, 0.62f));
                 ImGui.TextWrapped(text);
+                ImGui.PopStyleColor();
+            }
+            else
+            {
+                ImGui.TextWrapped(text);
+            }
 
             return;
         }
@@ -295,6 +303,37 @@ public static class SkinnedPanel
         CenterNextItem(skin, sectionWidth);
     }
 
+    /// <summary>
+    /// Draw a section heading at the caller's current X coordinate. Use this inside child
+    /// regions that have already resolved their own column bounds; applying the outer window
+    /// chrome offsets again would make the divider narrower and shift it out of alignment.
+    /// </summary>
+    public static void SectionInCurrentRegion(WinampSkin skin, string label, float width)
+    {
+        var cursor = ImGui.GetCursorScreenPos();
+        var start = new Vector2(cursor.X, cursor.Y + DefaultSectionGap);
+        ImGui.SetCursorScreenPos(start);
+
+        var drawList = ImGui.GetWindowDrawList();
+        var dividerColor = ImGui.GetColorU32(skin.GenColors.Divider);
+        var text = label.ToUpperInvariant();
+        if (skin.HasGenTexture && GenTextRenderer.CanRender(text))
+        {
+            GenTextRenderer.DrawText(skin, text, start + new Vector2(1, 1), 1f, active: true);
+            drawList.AddLine(new Vector2(start.X, start.Y + 11), new Vector2(start.X + width, start.Y + 11), dividerColor);
+            ImGui.Dummy(new Vector2(width, 13));
+        }
+        else
+        {
+            var size = ImGui.CalcTextSize(text);
+            drawList.AddText(start, ImGui.GetColorU32(skin.GenColors.WindowText), text);
+            drawList.AddLine(new Vector2(start.X, start.Y + size.Y + 2), new Vector2(start.X + width, start.Y + size.Y + 2), dividerColor);
+            ImGui.Dummy(new Vector2(width, size.Y + 2));
+        }
+
+        ImGui.SetCursorScreenPos(new Vector2(start.X, ImGui.GetCursorScreenPos().Y));
+    }
+
     public static void SameRow(float spacing = DefaultRowGap)
         => ImGui.SameLine(0, spacing);
 
@@ -309,10 +348,10 @@ public static class SkinnedPanel
     }
 
     /// <summary>Place the next centered button row just above the window's bottom border.</summary>
-    public static void BottomButtonRow(WinampSkin skin, float totalWidth)
+    public static void BottomButtonRow(WinampSkin skin, float totalWidth, float rowHeight = 16)
     {
         var x = ContentCursorScreenPosition(skin).X;
-        ImGui.SetCursorScreenPos(new Vector2(x, ContentBottomY(skin) - 16));
+        ImGui.SetCursorScreenPos(new Vector2(x, ContentBottomY(skin) - rowHeight));
         CenterNextItem(skin, totalWidth);
     }
 
@@ -355,6 +394,7 @@ public static class SkinnedPanel
         ImGui.PushStyleColor(ImGuiCol.ButtonActive, buttonActive);
 
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(8, 8));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0);
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(5, 3));
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(5, 4));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 0);
@@ -376,10 +416,12 @@ public static class SkinnedPanel
         var drawList = ImGui.GetWindowDrawList();
         var min = pos;
         var max = pos + size;
+        PushFullWindowClip(pos, size);
         drawList.AddRect(min, max, ImGui.GetColorU32(new Vector4(0.64f, 0.64f, 0.78f, 1.0f)));
         drawList.AddRect(min + Vector2.One, max - Vector2.One, ImGui.GetColorU32(new Vector4(0.04f, 0.04f, 0.07f, 1.0f)));
         drawList.AddLine(min + new Vector2(2, 2), new Vector2(max.X - 2, min.Y + 2), ImGui.GetColorU32(new Vector4(0.28f, 0.28f, 0.42f, 1.0f)));
         drawList.AddLine(min + new Vector2(2, 2), new Vector2(min.X + 2, max.Y - 2), ImGui.GetColorU32(new Vector4(0.28f, 0.28f, 0.42f, 1.0f)));
+        ImGui.PopClipRect();
     }
 
     private static void DrawChrome(WinampSkin skin)
@@ -387,11 +429,13 @@ public static class SkinnedPanel
         var pos = ImGui.GetWindowPos();
         var size = ImGui.GetWindowSize();
         var drawList = ImGui.GetWindowDrawList();
+        PushFullWindowClip(pos, size);
         drawList.AddRectFilled(pos, pos + size, ImGui.GetColorU32(skin.GenColors.WindowBackground));
 
         if (skin.HasGenTexture && size.X >= 154 && size.Y >= 58)
         {
             DrawGenChrome(skin, pos, size);
+            ImGui.PopClipRect();
             return;
         }
 
@@ -407,6 +451,7 @@ public static class SkinnedPanel
         drawList.AddLine(pos + new Vector2(2, size.Y - 3), pos + new Vector2(size.X - 3, size.Y - 3), ImGui.GetColorU32(dark));
         drawList.AddLine(pos + new Vector2(size.X - 3, 2), pos + new Vector2(size.X - 3, size.Y - 3), ImGui.GetColorU32(dark));
         drawList.AddRectFilled(pos + new Vector2(4, 4), pos + size - new Vector2(4, 4), ImGui.GetColorU32(skin.GenColors.WindowBackground));
+        ImGui.PopClipRect();
     }
 
     private static void DrawGenChrome(WinampSkin skin, Vector2 pos, Vector2 size)
@@ -470,7 +515,9 @@ public static class SkinnedPanel
         var closeSize = new Vector2(9, 9);
         var mouse = ImGui.GetIO().MousePos;
         var hovered = IsInRect(mouse, closePos, closePos + closeSize);
+        PushFullWindowClip(pos, size);
         SkinRenderer.DrawSprite(skin, "GEN_CLOSE_SELECTED", closePos, closeSize);
+        ImGui.PopClipRect();
 
         if (hovered && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
         {
@@ -483,6 +530,9 @@ public static class SkinnedPanel
         if (hovered)
             ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
     }
+
+    private static void PushFullWindowClip(Vector2 position, Vector2 size)
+        => ImGui.PushClipRect(position, position + size, false);
 
     // True when the user has just pressed (or is holding) the left button over the resize
     // grip, judged from last frame's geometry - used to set NoMove before ImGui.Begin.

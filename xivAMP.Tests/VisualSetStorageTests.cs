@@ -53,6 +53,122 @@ public sealed class VisualSetStorageTests : IDisposable
     }
 
     [Fact]
+    public void Duplicate_CreatesIndependentCollisionSafeCopy()
+    {
+        var storage = new VisualSetStorage(this.configDirectory, new TestPluginLog());
+        const string modDirectory = "DJ VFX";
+        var source = new VisualSet
+        {
+            Name = "Cyberpunk",
+            ModDirectory = modDirectory,
+            OptionSelections = new Dictionary<string, string> { ["Stage"] = "Blue" },
+            SuppressFallbackEmote = true,
+            Emotes = [new ModEmoteTrigger { EmoteId = 42, Name = "Dance" }],
+        };
+        storage.Save(source);
+
+        var firstCopy = storage.Duplicate(source);
+        var secondCopy = storage.Duplicate(source);
+        firstCopy.OptionSelections["Stage"] = "Red";
+        firstCopy.SuppressFallbackEmote = false;
+        firstCopy.Emotes[0].Name = "Wave";
+        storage.Save(firstCopy);
+
+        Assert.Equal("Cyberpunk copy", firstCopy.Name);
+        Assert.Equal("Cyberpunk copy (2)", secondCopy.Name);
+        var original = storage.Find("Cyberpunk", modDirectory);
+        Assert.NotNull(original);
+        Assert.Equal("Blue", original!.OptionSelections["Stage"]);
+        Assert.True(original.SuppressFallbackEmote);
+        Assert.Equal("Dance", original.Emotes[0].Name);
+        Assert.True(secondCopy.SuppressFallbackEmote);
+        Assert.False(storage.Find(firstCopy.Name, modDirectory)!.SuppressFallbackEmote);
+    }
+
+    [Fact]
+    public void Duplicate_KeepsGeneratedNamesWithinEditorLimit()
+    {
+        var storage = new VisualSetStorage(this.configDirectory, new TestPluginLog());
+        const string modDirectory = "DJ VFX";
+        var source = new VisualSet
+        {
+            Name = new string('A', 64),
+            ModDirectory = modDirectory,
+        };
+        storage.Save(source);
+
+        var firstCopy = storage.Duplicate(source);
+        var secondCopy = storage.Duplicate(source);
+
+        Assert.Equal(64, firstCopy.Name.Length);
+        Assert.Equal(64, secondCopy.Name.Length);
+        Assert.EndsWith(" copy", firstCopy.Name, StringComparison.Ordinal);
+        Assert.EndsWith(" copy (2)", secondCopy.Name, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Save_RoundTripsExplicitFallbackSuppression()
+    {
+        var storage = new VisualSetStorage(this.configDirectory, new TestPluginLog());
+        const string modDirectory = "DJ VFX";
+        var set = new VisualSet
+        {
+            Name = "Silent",
+            ModDirectory = modDirectory,
+            SuppressFallbackEmote = true,
+        };
+
+        storage.Save(set);
+
+        var loaded = storage.Find(set.Name, modDirectory);
+        Assert.NotNull(loaded);
+        Assert.True(loaded!.SuppressFallbackEmote);
+        Assert.Empty(loaded.Emotes);
+    }
+
+    [Fact]
+    public void Save_PersistsFullSetReset()
+    {
+        var storage = new VisualSetStorage(this.configDirectory, new TestPluginLog());
+        const string modDirectory = "DJ VFX";
+        var set = new VisualSet
+        {
+            Name = "Reset Me",
+            ModDirectory = modDirectory,
+            OptionSelections = new Dictionary<string, string> { ["Stage"] = "Blue" },
+            SuppressFallbackEmote = true,
+            Emotes = [new ModEmoteTrigger { EmoteId = 42, Name = "Dance" }],
+        };
+        storage.Save(set);
+
+        set.OptionSelections.Clear();
+        set.Emotes.Clear();
+        set.SuppressFallbackEmote = false;
+        storage.Save(set);
+
+        var loaded = storage.Find(set.Name, modDirectory);
+        Assert.NotNull(loaded);
+        Assert.Empty(loaded!.OptionSelections);
+        Assert.Empty(loaded.Emotes);
+        Assert.False(loaded.SuppressFallbackEmote);
+    }
+
+    [Fact]
+    public void Save_AllowsCaseOnlyRename()
+    {
+        var storage = new VisualSetStorage(this.configDirectory, new TestPluginLog());
+        const string modDirectory = "DJ VFX";
+        var set = new VisualSet { Name = "cyberpunk", ModDirectory = modDirectory };
+        storage.Save(set);
+        set.Name = "Cyberpunk";
+
+        storage.Save(set, "cyberpunk");
+
+        Assert.Equal("Cyberpunk", storage.Find("cyberpunk", modDirectory)?.Name);
+        Assert.Single(Directory.EnumerateFiles(storage.VisualSetsDirectory, "*.json", SearchOption.AllDirectories));
+    }
+
+    [Fact]
     public void Delete_ReturnsFalseForUnknownSet()
     {
         var storage = new VisualSetStorage(this.configDirectory, new TestPluginLog());
