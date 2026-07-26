@@ -95,10 +95,6 @@ public sealed class Configuration : IPluginConfiguration
 
     public float AddPopupY { get; set; }
 
-    public float TrackPropertiesPopupWidth { get; set; } = 455;
-
-    public float TrackPropertiesPopupHeight { get; set; } = 170;
-
     public string LastAppliedOptionName { get; set; } = string.Empty;
 
     public string LastAppliedOptionGroup { get; set; } = string.Empty;

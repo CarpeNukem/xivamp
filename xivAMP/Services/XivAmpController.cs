@@ -727,6 +727,65 @@ public sealed class XivAmpController
         this.plugin.Save();
     }
 
+    public void MovePlaylistEntryAfterCurrent(int sourceIndex)
+    {
+        var playlist = this.plugin.Configuration.Playlist;
+        if (sourceIndex < 0 || sourceIndex >= playlist.Count)
+            return;
+
+        var anchor = this.AppliedEntry() ?? this.CurrentEntry();
+        if (anchor is null)
+        {
+            this.Status = "Select a current track first.";
+            return;
+        }
+
+        var entry = playlist[sourceIndex];
+        if (ReferenceEquals(entry, anchor))
+        {
+            this.Status = "That is the current track.";
+            return;
+        }
+
+        var anchorIndex = playlist.IndexOf(anchor);
+        if (sourceIndex == anchorIndex + 1)
+        {
+            this.Status = $"{entry.Label} is already after the current track.";
+            return;
+        }
+
+        var selectedEntry = this.CurrentEntry();
+        playlist.RemoveAt(sourceIndex);
+        anchorIndex = playlist.IndexOf(anchor);
+        playlist.Insert(Math.Min(anchorIndex + 1, playlist.Count), entry);
+        this.plugin.Configuration.CurrentIndex = selectedEntry is null ? -1 : playlist.IndexOf(selectedEntry);
+        this.MarkActivePlaylistModified();
+        this.plugin.Save();
+        this.Status = $"Moved {entry.Label} after the current track.";
+    }
+
+    public void MovePlaylistEntryToEnd(int sourceIndex)
+    {
+        var playlist = this.plugin.Configuration.Playlist;
+        if (sourceIndex < 0 || sourceIndex >= playlist.Count)
+            return;
+
+        var entry = playlist[sourceIndex];
+        if (sourceIndex == playlist.Count - 1)
+        {
+            this.Status = $"{entry.Label} is already at the end.";
+            return;
+        }
+
+        var selectedEntry = this.CurrentEntry();
+        playlist.RemoveAt(sourceIndex);
+        playlist.Add(entry);
+        this.plugin.Configuration.CurrentIndex = selectedEntry is null ? -1 : playlist.IndexOf(selectedEntry);
+        this.MarkActivePlaylistModified();
+        this.plugin.Save();
+        this.Status = $"Moved {entry.Label} to the end.";
+    }
+
     public void AddPlaylistEntry(string optionGroup, string optionName)
     {
         if (string.IsNullOrWhiteSpace(optionGroup) || string.IsNullOrWhiteSpace(optionName))
