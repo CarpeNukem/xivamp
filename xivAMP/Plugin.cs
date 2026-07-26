@@ -72,6 +72,7 @@ public sealed class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.OpenMainUi += this.ToggleMainUi;
         PluginInterface.UiBuilder.OpenConfigUi += this.OpenConfigUi;
         this.ApplyUiHidePreference();
+        Framework.Update += this.OnFrameworkUpdate;
 
         this.Penumbra.PenumbraReady += this.OnPenumbraReady;
         if (!this.Penumbra.IsAvailable)
@@ -95,6 +96,9 @@ public sealed class Plugin : IDalamudPlugin
 
     [PluginService]
     internal static IGameConfig GameConfig { get; private set; } = null!;
+
+    [PluginService]
+    internal static IFramework Framework { get; private set; } = null!;
 
     [PluginService]
     internal static IDataManager DataManager { get; private set; } = null!;
@@ -151,6 +155,7 @@ public sealed class Plugin : IDalamudPlugin
         }
 
         this.Penumbra.PenumbraReady -= this.OnPenumbraReady;
+        Framework.Update -= this.OnFrameworkUpdate;
         PluginInterface.UiBuilder.OpenMainUi -= this.ToggleMainUi;
         PluginInterface.UiBuilder.OpenConfigUi -= this.OpenConfigUi;
         PluginInterface.UiBuilder.Draw -= this.DrawUi;
@@ -250,6 +255,9 @@ public sealed class Plugin : IDalamudPlugin
             Log.Error(ex, "Could not reload Penumbra data after it initialized.");
         }
     }
+
+    private void OnFrameworkUpdate(IFramework framework)
+        => this.controller.UpdateMovementStop();
 
     private void OnCommand(string command, string args)
         => this.ToggleMainUi();

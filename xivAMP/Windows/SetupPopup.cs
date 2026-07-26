@@ -322,6 +322,23 @@ public sealed class SetupPopup : IDisposable
                 this.plugin.Configuration.RedrawAfterApply ? StatusNoticeSeverity.Success : StatusNoticeSeverity.Warning);
         }
 
+        this.Section("playback behavior", columnWidth);
+        if (this.DrawFullWidthToggle(
+                "##stop_on_movement",
+                "STOP WHEN YOUR CHARACTER MOVES",
+                this.plugin.Configuration.StopPlaybackOnMovement,
+                columnWidth,
+                "While a track is playing, moving your character presses STOP automatically. Paused and stopped playback are ignored."))
+        {
+            this.plugin.Configuration.StopPlaybackOnMovement = !this.plugin.Configuration.StopPlaybackOnMovement;
+            this.plugin.Save();
+            this.controller.SetStatus(
+                this.plugin.Configuration.StopPlaybackOnMovement
+                    ? "Movement stop enabled."
+                    : "Movement stop disabled.",
+                this.plugin.Configuration.StopPlaybackOnMovement ? StatusNoticeSeverity.Success : StatusNoticeSeverity.Info);
+        }
+
         this.Section("track timing", columnWidth);
         this.BeginSetupColumn();
         ImGui.TextUnformatted("Delay before the next track");

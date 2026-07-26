@@ -14,6 +14,12 @@ public sealed class XivAmpController
     private IReadOnlyDictionary<string, PenumbraOptionGroup> groups = new Dictionary<string, PenumbraOptionGroup>();
     private bool dataLoaded;
     private string status = "Ready";
+    private System.Numerics.Vector3? playbackMovementAnchor;
+    private DateTime movementStopArmedAtUtc;
+    private bool movementStopTracking;
+
+    private const float MovementStopDistance = 0.05f;
+    private static readonly TimeSpan MovementStopGracePeriod = TimeSpan.FromMilliseconds(750);
 
     // True while the mod's "on play" emote has already been fired for the current playback
     // session, so auto-advancing between tracks doesn't restart it. Reset on stop/pause/etc.
@@ -641,18 +647,69 @@ public sealed class XivAmpController
         this.ApplyDefaultOption(preserveCurrentIndex: true, paused: true, status: "Paused.");
     }
 
-    public void StopCurrent()
+    public void StopCurrent(string status = "Stopped.")
     {
         // Stop = switch to the group's default/"off" option (applied directly through
         // Penumbra), or clear xivAMP's temporary settings if the group has no off option.
         // This silences the music whether or not an "off" entry exists in the playlist.
         // The current selection is kept, so Play resumes the same track.
-        if (!this.ApplyDefaultOption(preserveCurrentIndex: true, paused: false, status: "Stopped."))
+        if (!this.ApplyDefaultOption(preserveCurrentIndex: true, paused: false, status))
             return;
 
         // Show a stopped state (no running clock / visualizer) and don't auto-advance.
         this.plugin.Configuration.IsStopped = true;
         this.plugin.Save();
+    }
+
+    /// <summary>
+    /// Keep playback synchronized with movement-sensitive performances. Position is sampled
+    /// during framework updates; a short grace period after play/resume ignores redraw jitter.
+    /// </summary>
+    public void UpdateMovementStop()
+    {
+        if (!this.plugin.Configuration.StopPlaybackOnMovement || !this.HasActivePlayback())
+        {
+            this.ResetMovementStopTracking();
+            return;
+        }
+
+        var player = this.objectTable.LocalPlayer;
+        if (player is null)
+        {
+            this.ResetMovementStopTracking();
+            return;
+        }
+
+        var position = player.Position;
+        if (!this.movementStopTracking || this.playbackMovementAnchor is null)
+        {
+            this.movementStopTracking = true;
+            this.playbackMovementAnchor = position;
+            this.movementStopArmedAtUtc = DateTime.UtcNow + MovementStopGracePeriod;
+            return;
+        }
+
+        if (DateTime.UtcNow < this.movementStopArmedAtUtc)
+        {
+            // Follow any redraw adjustment during the grace period, then treat the settled
+            // position as the movement origin.
+            this.playbackMovementAnchor = position;
+            return;
+        }
+
+        var movement = position - this.playbackMovementAnchor.Value;
+        if (movement.LengthSquared() < MovementStopDistance * MovementStopDistance)
+            return;
+
+        this.ResetMovementStopTracking();
+        this.StopCurrent("Stopped because you moved.");
+    }
+
+    private void ResetMovementStopTracking()
+    {
+        this.movementStopTracking = false;
+        this.playbackMovementAnchor = null;
+        this.movementStopArmedAtUtc = default;
     }
 
     public void MovePlaylistEntry(int sourceIndex, int targetIndex)

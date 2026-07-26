@@ -37,6 +37,12 @@ public sealed class Configuration : IPluginConfiguration
 
     public bool RedrawAfterApply { get; set; } = true;
 
+    /// <summary>
+    /// Stop active playback when the local character changes world position. This keeps
+    /// xivAMP's player state aligned with performances that are interrupted by movement.
+    /// </summary>
+    public bool StopPlaybackOnMovement { get; set; } = true;
+
     /// <summary>Keep the xivAMP windows visible when the game UI/HUD is hidden.</summary>
     public bool KeepUiWhenHudHidden { get; set; }
 
