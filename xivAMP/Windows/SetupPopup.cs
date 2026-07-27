@@ -93,6 +93,9 @@ public sealed class SetupPopup : IDisposable
 
     public string SettingsScrollId => $"##settings_body_{(int)this.settingsPage}";
 
+    public void SelectPlaylistSettings()
+        => this.settingsPage = SettingsPage.PlaylistVfx;
+
     public void ConfigureSettingsLayout(float left, float width)
     {
         this.setupColumnLeft = left;
@@ -217,6 +220,34 @@ public sealed class SetupPopup : IDisposable
                 this.plugin.Configuration.KeepUiWhenHudHidden
                     ? "xivAMP will stay visible when the HUD is hidden."
                     : "xivAMP will hide with the game HUD.");
+        }
+
+        if (this.DrawFullWidthToggle(
+                "##show_hover_hints",
+                "SHOW PLAYER AND PLAYLIST HOVER HINTS",
+                this.plugin.Configuration.ShowHoverHints,
+                columnWidth,
+                "Show short explanations when hovering player and playlist controls"))
+        {
+            this.plugin.Configuration.ShowHoverHints = !this.plugin.Configuration.ShowHoverHints;
+            this.plugin.Save();
+            this.controller.SetStatus(this.plugin.Configuration.ShowHoverHints ? "Hover hints on" : "Hover hints off");
+        }
+
+        if (this.DrawFullWidthToggle(
+                "##echo_status_messages",
+                "SHOW STATUS MESSAGES IN ECHO CHAT",
+                this.plugin.Configuration.ShowStatusMessagesInEchoChat,
+                columnWidth,
+                "Also show xivAMP status updates in the in-game Echo chat channel"))
+        {
+            this.plugin.Configuration.ShowStatusMessagesInEchoChat =
+                !this.plugin.Configuration.ShowStatusMessagesInEchoChat;
+            this.plugin.Save();
+            this.controller.SetStatus(
+                this.plugin.Configuration.ShowStatusMessagesInEchoChat
+                    ? "Echo chat status messages on"
+                    : "Echo chat status messages off");
         }
 
         var doubleSize = this.plugin.Configuration.SkinScale >= 1.5f;

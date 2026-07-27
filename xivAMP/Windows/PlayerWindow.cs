@@ -166,7 +166,7 @@ public sealed class PlayerWindow : Window
         }
 
         // Options / main menu button.
-        if (SkinButton.Draw(this.plugin.CurrentSkin, "shade_options", "MAIN_OPTIONS_BUTTON", "MAIN_OPTIONS_BUTTON_DEPRESSED", origin + new Vector2(6, 3) * scale, new Vector2(9, 9) * scale))
+        if (SkinButton.Draw(this.plugin.CurrentSkin, "shade_options", "MAIN_OPTIONS_BUTTON", "MAIN_OPTIONS_BUTTON_DEPRESSED", origin + new Vector2(6, 3) * scale, new Vector2(9, 9) * scale, this.Hint("Settings")))
             this.plugin.ToggleSettingsWindow();
 
         // Scrolling track title (left display box).
@@ -190,27 +190,27 @@ public sealed class PlayerWindow : Window
         }
 
         // Mini transport controls (icons are baked into the background; overlay hit areas).
-        if (this.ShadeHit(origin, scale, "s_prev", 166, 10))
+        if (this.ShadeHit(origin, scale, "s_prev", 166, 10, "Previous track"))
             this.controller.ApplyRelative(-1);
-        if (this.ShadeHit(origin, scale, "s_play", 176, 10))
+        if (this.ShadeHit(origin, scale, "s_play", 176, 10, "Play selected track"))
             this.controller.ApplyCurrent();
-        if (this.ShadeHit(origin, scale, "s_pause", 186, 10))
+        if (this.ShadeHit(origin, scale, "s_pause", 186, 10, "Pause"))
             this.controller.PauseCurrent();
-        if (this.ShadeHit(origin, scale, "s_stop", 196, 10))
+        if (this.ShadeHit(origin, scale, "s_stop", 196, 10, "Stop"))
             this.controller.StopCurrent();
-        if (this.ShadeHit(origin, scale, "s_next", 206, 9))
+        if (this.ShadeHit(origin, scale, "s_next", 206, 9, "Next track"))
             this.controller.ApplyRelative(1);
-        if (this.ShadeHit(origin, scale, "s_eject", 215, 10))
+        if (this.ShadeHit(origin, scale, "s_eject", 215, 10, "Settings"))
             this.plugin.ToggleSettingsWindow();
 
         // Mini position / seek bar.
         this.DrawShadePositionBar(origin, scale);
 
         // Restore (un-shade) and close buttons.
-        if (SkinButton.Draw(this.plugin.CurrentSkin, "unshade", "MAIN_UNSHADE_BUTTON", "MAIN_UNSHADE_BUTTON_DEPRESSED", origin + new Vector2(254, 3) * scale, new Vector2(9, 9) * scale))
+        if (SkinButton.Draw(this.plugin.CurrentSkin, "unshade", "MAIN_UNSHADE_BUTTON", "MAIN_UNSHADE_BUTTON_DEPRESSED", origin + new Vector2(254, 3) * scale, new Vector2(9, 9) * scale, this.Hint("Restore player")))
             this.ToggleShade();
 
-        if (SkinButton.Draw(this.plugin.CurrentSkin, "shade_close", "MAIN_CLOSE_BUTTON", "MAIN_CLOSE_BUTTON_DEPRESSED", origin + new Vector2(264, 3) * scale, new Vector2(9, 9) * scale))
+        if (SkinButton.Draw(this.plugin.CurrentSkin, "shade_close", "MAIN_CLOSE_BUTTON", "MAIN_CLOSE_BUTTON_DEPRESSED", origin + new Vector2(264, 3) * scale, new Vector2(9, 9) * scale, this.Hint("Close xivAMP")))
             this.plugin.CloseMainUi();
     }
 
@@ -266,12 +266,21 @@ public sealed class PlayerWindow : Window
             var local = Math.Clamp((ImGui.GetIO().MousePos.X - trackPos.X) / trackSize.X, 0, 1);
             this.controller.SetEstimatedSeek(local * duration);
         }
+        if (this.plugin.Configuration.ShowHoverHints && ImGui.IsItemHovered())
+            ImGui.SetTooltip("Seek track");
     }
 
-    private bool ShadeHit(Vector2 origin, float scale, string id, float localX, float width)
+    private bool ShadeHit(Vector2 origin, float scale, string id, float localX, float width, string tooltip)
     {
         ImGui.SetCursorScreenPos(origin + new Vector2(localX, 3) * scale);
-        return ImGui.InvisibleButton($"##{id}", new Vector2(width, 9) * scale);
+        var clicked = ImGui.InvisibleButton($"##{id}", new Vector2(width, 9) * scale);
+        if (this.plugin.Configuration.ShowHoverHints && ImGui.IsItemHovered())
+        {
+            ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            ImGui.SetTooltip(tooltip);
+        }
+
+        return clicked;
     }
 
     private void DrawMainText(Vector2 origin, float scale)
@@ -327,22 +336,22 @@ public sealed class PlayerWindow : Window
 
     private void DrawTransport(Vector2 origin, float scale)
     {
-        if (SkinButton.Draw(this.plugin.CurrentSkin, "prev", "MAIN_PREVIOUS_BUTTON", "MAIN_PREVIOUS_BUTTON_ACTIVE", origin + new Vector2(16, 88) * scale, new Vector2(23, 18) * scale))
+        if (SkinButton.Draw(this.plugin.CurrentSkin, "prev", "MAIN_PREVIOUS_BUTTON", "MAIN_PREVIOUS_BUTTON_ACTIVE", origin + new Vector2(16, 88) * scale, new Vector2(23, 18) * scale, this.Hint("Previous track")))
             this.controller.ApplyRelative(-1);
 
-        if (SkinButton.Draw(this.plugin.CurrentSkin, "play", "MAIN_PLAY_BUTTON", "MAIN_PLAY_BUTTON_ACTIVE", origin + new Vector2(39, 88) * scale, new Vector2(23, 18) * scale))
+        if (SkinButton.Draw(this.plugin.CurrentSkin, "play", "MAIN_PLAY_BUTTON", "MAIN_PLAY_BUTTON_ACTIVE", origin + new Vector2(39, 88) * scale, new Vector2(23, 18) * scale, this.Hint("Play selected track")))
             this.controller.ApplyCurrent();
 
-        if (SkinButton.Draw(this.plugin.CurrentSkin, "pause", "MAIN_PAUSE_BUTTON", "MAIN_PAUSE_BUTTON_ACTIVE", origin + new Vector2(62, 88) * scale, new Vector2(23, 18) * scale))
+        if (SkinButton.Draw(this.plugin.CurrentSkin, "pause", "MAIN_PAUSE_BUTTON", "MAIN_PAUSE_BUTTON_ACTIVE", origin + new Vector2(62, 88) * scale, new Vector2(23, 18) * scale, this.Hint("Pause")))
             this.controller.PauseCurrent();
 
-        if (SkinButton.Draw(this.plugin.CurrentSkin, "stop", "MAIN_STOP_BUTTON", "MAIN_STOP_BUTTON_ACTIVE", origin + new Vector2(85, 88) * scale, new Vector2(23, 18) * scale))
+        if (SkinButton.Draw(this.plugin.CurrentSkin, "stop", "MAIN_STOP_BUTTON", "MAIN_STOP_BUTTON_ACTIVE", origin + new Vector2(85, 88) * scale, new Vector2(23, 18) * scale, this.Hint("Stop")))
             this.controller.StopCurrent();
 
-        if (SkinButton.Draw(this.plugin.CurrentSkin, "next", "MAIN_NEXT_BUTTON", "MAIN_NEXT_BUTTON_ACTIVE", origin + new Vector2(108, 88) * scale, new Vector2(22, 18) * scale))
+        if (SkinButton.Draw(this.plugin.CurrentSkin, "next", "MAIN_NEXT_BUTTON", "MAIN_NEXT_BUTTON_ACTIVE", origin + new Vector2(108, 88) * scale, new Vector2(22, 18) * scale, this.Hint("Next track")))
             this.controller.ApplyRelative(1);
 
-        if (SkinButton.Draw(this.plugin.CurrentSkin, "setup_eject", "MAIN_EJECT_BUTTON", "MAIN_EJECT_BUTTON_ACTIVE", origin + new Vector2(136, 89) * scale, new Vector2(22, 16) * scale))
+        if (SkinButton.Draw(this.plugin.CurrentSkin, "setup_eject", "MAIN_EJECT_BUTTON", "MAIN_EJECT_BUTTON_ACTIVE", origin + new Vector2(136, 89) * scale, new Vector2(22, 16) * scale, this.Hint("Settings")))
             this.plugin.ToggleSettingsWindow();
 
         if (SkinButton.Draw(this.plugin.CurrentSkin, "eq", "MAIN_EQ_BUTTON", "MAIN_EQ_BUTTON_DEPRESSED", origin + new Vector2(219, 58) * scale, new Vector2(23, 12) * scale))
@@ -350,7 +359,8 @@ public sealed class PlayerWindow : Window
 
         var playlistNormal = this.plugin.Configuration.PlaylistWindowVisible ? "MAIN_PLAYLIST_BUTTON_SELECTED" : "MAIN_PLAYLIST_BUTTON";
         var playlistActive = this.plugin.Configuration.PlaylistWindowVisible ? "MAIN_PLAYLIST_BUTTON_DEPRESSED_SELECTED" : "MAIN_PLAYLIST_BUTTON_DEPRESSED";
-        if (SkinButton.Draw(this.plugin.CurrentSkin, "playlist", playlistNormal, playlistActive, origin + new Vector2(242, 58) * scale, new Vector2(23, 12) * scale))
+        var playlistTooltip = this.plugin.Configuration.PlaylistWindowVisible ? "Hide playlist" : "Show playlist";
+        if (SkinButton.Draw(this.plugin.CurrentSkin, "playlist", playlistNormal, playlistActive, origin + new Vector2(242, 58) * scale, new Vector2(23, 12) * scale, this.Hint(playlistTooltip)))
         {
             this.plugin.Configuration.PlaylistWindowVisible = !this.plugin.Configuration.PlaylistWindowVisible;
             this.plugin.PlaylistWindow.IsOpen = this.plugin.Configuration.PlaylistWindowVisible;
@@ -362,7 +372,8 @@ public sealed class PlayerWindow : Window
     {
         var shuffleNormal = this.plugin.Configuration.ShuffleEnabled ? "MAIN_SHUFFLE_BUTTON_SELECTED" : "MAIN_SHUFFLE_BUTTON";
         var shuffleActive = this.plugin.Configuration.ShuffleEnabled ? "MAIN_SHUFFLE_BUTTON_SELECTED_DEPRESSED" : "MAIN_SHUFFLE_BUTTON_DEPRESSED";
-        if (SkinButton.Draw(this.plugin.CurrentSkin, "shuffle", shuffleNormal, shuffleActive, origin + new Vector2(164, 89) * scale, new Vector2(47, 15) * scale))
+        var shuffleTooltip = this.plugin.Configuration.ShuffleEnabled ? "Turn shuffle off" : "Turn shuffle on";
+        if (SkinButton.Draw(this.plugin.CurrentSkin, "shuffle", shuffleNormal, shuffleActive, origin + new Vector2(164, 89) * scale, new Vector2(47, 15) * scale, this.Hint(shuffleTooltip)))
         {
             this.plugin.Configuration.ShuffleEnabled = !this.plugin.Configuration.ShuffleEnabled;
             this.plugin.Save();
@@ -371,26 +382,25 @@ public sealed class PlayerWindow : Window
 
         var repeatNormal = this.plugin.Configuration.RepeatEnabled ? "MAIN_REPEAT_BUTTON_SELECTED" : "MAIN_REPEAT_BUTTON";
         var repeatActive = this.plugin.Configuration.RepeatEnabled ? "MAIN_REPEAT_BUTTON_SELECTED_DEPRESSED" : "MAIN_REPEAT_BUTTON_DEPRESSED";
-        if (SkinButton.Draw(this.plugin.CurrentSkin, "repeat", repeatNormal, repeatActive, origin + new Vector2(210, 89) * scale, new Vector2(28, 15) * scale))
+        var repeatTooltip = this.plugin.Configuration.RepeatEnabled ? "Turn playlist repeat off" : "Turn playlist repeat on";
+        if (SkinButton.Draw(this.plugin.CurrentSkin, "repeat", repeatNormal, repeatActive, origin + new Vector2(210, 89) * scale, new Vector2(28, 15) * scale, this.Hint(repeatTooltip)))
         {
             this.plugin.Configuration.RepeatEnabled = !this.plugin.Configuration.RepeatEnabled;
             this.plugin.Save();
             this.controller.SetStatus(this.plugin.Configuration.RepeatEnabled ? "Repeat playlist on." : "Repeat playlist off.");
         }
 
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Repeat the playlist after the final track.");
     }
 
     private void DrawWindowButtons(Vector2 origin, float scale)
     {
-        if (SkinButton.Draw(this.plugin.CurrentSkin, "options", "MAIN_OPTIONS_BUTTON", "MAIN_OPTIONS_BUTTON_DEPRESSED", origin + new Vector2(6, 3) * scale, new Vector2(9, 9) * scale))
+        if (SkinButton.Draw(this.plugin.CurrentSkin, "options", "MAIN_OPTIONS_BUTTON", "MAIN_OPTIONS_BUTTON_DEPRESSED", origin + new Vector2(6, 3) * scale, new Vector2(9, 9) * scale, this.Hint("Settings")))
             this.plugin.ToggleSettingsWindow();
 
-        if (SkinButton.Draw(this.plugin.CurrentSkin, "shade", "MAIN_SHADE_BUTTON", "MAIN_SHADE_BUTTON_DEPRESSED", origin + new Vector2(254, 3) * scale, new Vector2(9, 9) * scale))
+        if (SkinButton.Draw(this.plugin.CurrentSkin, "shade", "MAIN_SHADE_BUTTON", "MAIN_SHADE_BUTTON_DEPRESSED", origin + new Vector2(254, 3) * scale, new Vector2(9, 9) * scale, this.Hint("Minimize player")))
             this.ToggleShade();
 
-        if (SkinButton.Draw(this.plugin.CurrentSkin, "close", "MAIN_CLOSE_BUTTON", "MAIN_CLOSE_BUTTON_DEPRESSED", origin + new Vector2(264, 3) * scale, new Vector2(9, 9) * scale))
+        if (SkinButton.Draw(this.plugin.CurrentSkin, "close", "MAIN_CLOSE_BUTTON", "MAIN_CLOSE_BUTTON_DEPRESSED", origin + new Vector2(264, 3) * scale, new Vector2(9, 9) * scale, this.Hint("Close xivAMP")))
             this.plugin.CloseMainUi();
     }
 
@@ -524,7 +534,8 @@ public sealed class PlayerWindow : Window
             "MAIN_VOLUME_THUMB_SELECTED",
             volume / 100.0f,
             value => this.WriteBgmVolume((uint)Math.Clamp(MathF.Round(value * 100), 0, 100)),
-            volumeBackground);
+            volumeBackground,
+            this.Hint("BGM volume"));
 
         this.DrawHorizontalSlider(
             "balance",
@@ -562,9 +573,21 @@ public sealed class PlayerWindow : Window
             var local = Math.Clamp((ImGui.GetIO().MousePos.X - pos.X) / size.X, 0, 1);
             this.controller.SetEstimatedSeek(local * duration);
         }
+        if (this.plugin.Configuration.ShowHoverHints && ImGui.IsItemHovered())
+            ImGui.SetTooltip("Seek track");
     }
 
-    private void DrawHorizontalSlider(string id, Vector2 pos, Vector2 size, string backgroundSprite, string thumbSprite, string activeThumbSprite, float value, Action<float> onChange, SkinSprite? backgroundOverride = null)
+    private void DrawHorizontalSlider(
+        string id,
+        Vector2 pos,
+        Vector2 size,
+        string backgroundSprite,
+        string thumbSprite,
+        string activeThumbSprite,
+        float value,
+        Action<float> onChange,
+        SkinSprite? backgroundOverride = null,
+        string tooltip = "")
     {
         var scale = SkinHelper.SkinScale(this.plugin.Configuration);
         var drewBackground = backgroundOverride is { } overrideSprite
@@ -586,6 +609,8 @@ public sealed class PlayerWindow : Window
             onChange(next);
             thumbPos.X = pos.X + next * usable;
         }
+        if (this.plugin.Configuration.ShowHoverHints && ImGui.IsItemHovered() && !string.IsNullOrWhiteSpace(tooltip))
+            ImGui.SetTooltip(tooltip);
 
         SkinRenderer.DrawSprite(this.plugin.CurrentSkin, active ? activeThumbSprite : thumbSprite, thumbPos, thumbSize);
     }
@@ -649,7 +674,11 @@ public sealed class PlayerWindow : Window
         }
 
         if (hovered)
+        {
             ImGui.SetMouseCursor(ImGuiMouseCursor.ResizeAll);
+            if (this.plugin.Configuration.ShowHoverHints)
+                ImGui.SetTooltip("Drag to move player");
+        }
 
         if (hovered && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
         {
@@ -668,6 +697,9 @@ public sealed class PlayerWindow : Window
         // both stay in sync and track the cursor without a frame of lag.
         this.ThrottledSavePosition(mouse - this.dragOffset);
     }
+
+    private string Hint(string text)
+        => this.plugin.Configuration.ShowHoverHints ? text : string.Empty;
 
     private static bool IsInRect(Vector2 point, Vector2 min, Vector2 max)
         => point.X >= min.X && point.X <= max.X && point.Y >= min.Y && point.Y <= max.Y;

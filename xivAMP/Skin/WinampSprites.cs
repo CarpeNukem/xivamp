@@ -197,7 +197,23 @@ public static class WinampSprites
         ["PLAYLIST_REM_SEL_PRESSED"] = new("PLEDIT", 77, 149, 22, 18),
         ["PLAYLIST_REM_SIDEBAR"] = new("PLEDIT", 100, 111, 3, 54),
 
+        // MISC stack. The Sort List row at y=111 is intentionally left unused until xivAMP
+        // exposes explicit sort choices rather than applying an ambiguous default sort.
+        ["PLAYLIST_MISC_FILE_INFO"] = new("PLEDIT", 154, 130, 22, 18),
+        ["PLAYLIST_MISC_FILE_INFO_PRESSED"] = new("PLEDIT", 177, 130, 22, 18),
+        ["PLAYLIST_MISC_OPTIONS"] = new("PLEDIT", 154, 149, 22, 18),
+        ["PLAYLIST_MISC_OPTIONS_PRESSED"] = new("PLEDIT", 177, 149, 22, 18),
+        // The source bar ends at y=164; y=165 is the cyan atlas separator.
+        ["PLAYLIST_MISC_SIDEBAR"] = new("PLEDIT", 200, 130, 3, 35),
 
+        // LIST OPTS stack.
+        ["PLAYLIST_LIST_NEW"] = new("PLEDIT", 204, 111, 22, 18),
+        ["PLAYLIST_LIST_NEW_PRESSED"] = new("PLEDIT", 227, 111, 22, 18),
+        ["PLAYLIST_LIST_SAVE"] = new("PLEDIT", 204, 130, 22, 18),
+        ["PLAYLIST_LIST_SAVE_PRESSED"] = new("PLEDIT", 227, 130, 22, 18),
+        ["PLAYLIST_LIST_LOAD"] = new("PLEDIT", 204, 149, 22, 18),
+        ["PLAYLIST_LIST_LOAD_PRESSED"] = new("PLEDIT", 227, 149, 22, 18),
+        ["PLAYLIST_LIST_SIDEBAR"] = new("PLEDIT", 250, 111, 3, 54),
 
     };
 

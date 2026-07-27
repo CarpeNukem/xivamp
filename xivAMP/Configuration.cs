@@ -46,6 +46,12 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Keep the xivAMP windows visible when the game UI/HUD is hidden.</summary>
     public bool KeepUiWhenHudHidden { get; set; }
 
+    /// <summary>Show hover explanations for controls in the player and playlist windows.</summary>
+    public bool ShowHoverHints { get; set; } = true;
+
+    /// <summary>Also publish xivAMP status updates to the in-game Echo chat channel.</summary>
+    public bool ShowStatusMessagesInEchoChat { get; set; }
+
     public string SelectedSkinPath { get; set; } = string.Empty;
 
     public float SkinScale { get; set; } = 1.0f;

@@ -37,6 +37,15 @@ public sealed class PlaylistWindow : Window
     private bool remMenuOpen;
     private int remMenuOpenedFrame = -1;
     private Vector2 remMenuPosition;
+    private bool miscMenuOpen;
+    private int miscMenuOpenedFrame = -1;
+    private Vector2 miscMenuPosition;
+    private bool listMenuOpen;
+    private int listMenuOpenedFrame = -1;
+    private Vector2 listMenuPosition;
+    private int fileInfoPopupIndex = -1;
+    private bool pendingFileInfoPopup;
+    private bool fileInfoPopupOpen;
     private Vector2? dockedPosition;
     private bool draggingTitlebar;
     private Vector2 titlebarDragOffset;
@@ -52,11 +61,15 @@ public sealed class PlaylistWindow : Window
     private string playlistSearch = string.Empty;
     private bool playlistSearchVisible;
     private bool focusPlaylistSearch;
-    private int pendingPlayIndex = -1;
     private int pendingMoveAfterCurrentIndex = -1;
+    private int pendingMoveToTopIndex = -1;
     private int pendingMoveToEndIndex = -1;
+    private int pendingRescanInfoIndex = -1;
     private bool pendingRemovePopup;
+    private bool pendingToggleSettings;
     private bool trackContextMenuOpen;
+    private bool closePlaylistSearchAfterDraw;
+    private bool suppressSearchButtonRelease;
 
     public PlaylistWindow(Plugin plugin, XivAmpController controller)
         : base("xivAMP Playlist###xivAMPPlaylist", ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoBackground)
@@ -139,6 +152,17 @@ public sealed class PlaylistWindow : Window
         var origin = ImGui.GetWindowPos();
         var baseSize = this.BaseSize();
         this.UpdateDocking(scale);
+        var searchButtonPos = origin + new Vector2(72, baseSize.Y - 30) * scale;
+        var searchButtonSize = new Vector2(22, 18) * scale;
+        var searchClosePressed = this.playlistSearchVisible
+            && ImGui.IsMouseClicked(ImGuiMouseButton.Left)
+            && IsInRect(ImGui.GetIO().MousePos, searchButtonPos, searchButtonPos + searchButtonSize);
+        if (searchClosePressed)
+        {
+            this.suppressSearchButtonRelease = true;
+            this.ClosePlaylistSearch();
+        }
+        var searchCloseConsumed = this.suppressSearchButtonRelease;
 
         // Keep any drawing/handler exception from escaping Draw and unbalancing ImGui.
         try
@@ -156,15 +180,30 @@ public sealed class PlaylistWindow : Window
 
             var listOrigin = origin + new Vector2(12, 23) * scale;
             var listSize = this.ListSize(baseSize) * scale;
-            var playlistInteractive = !this.playlistSearchVisible && !this.trackContextMenuOpen;
+            var playlistInteractive = !this.playlistSearchVisible
+                && !this.trackContextMenuOpen
+                && !this.remMenuOpen
+                && !this.miscMenuOpen
+                && !this.listMenuOpen
+                && !this.fileInfoPopupOpen;
             this.DrawRows(listOrigin, listSize, scale, playlistInteractive);
             this.DrawScrollbar(listOrigin, listSize, scale, this.plugin.Configuration.Playlist.Count, playlistInteractive);
             if (this.playlistSearchVisible)
                 this.DrawPlaylistSearch(listOrigin, listSize, scale);
 
-            this.DrawBottomButtons(origin, baseSize, scale);
+            this.DrawBottomButtons(origin, baseSize, scale, searchCloseConsumed);
+            if (this.suppressSearchButtonRelease && !ImGui.IsMouseDown(ImGuiMouseButton.Left))
+                this.suppressSearchButtonRelease = false;
             this.DrawRemMenu(scale);
+            this.DrawMiscMenu(scale);
+            this.DrawListMenu(scale);
             this.DrawPlaylistInfo(origin, baseSize, scale);
+            if (this.closePlaylistSearchAfterDraw)
+            {
+                this.closePlaylistSearchAfterDraw = false;
+                if (this.playlistSearchVisible)
+                    this.ClosePlaylistSearch();
+            }
 
             this.DrawTitleBarButtons(origin, baseSize, scale);
 
@@ -173,6 +212,7 @@ public sealed class PlaylistWindow : Window
             this.DrawRemovePopup();
             this.DrawCropPopup();
             this.DrawMiscPopup();
+            this.DrawFileInfoPopup(scale);
         }
         catch (Exception ex)
         {
@@ -197,6 +237,12 @@ public sealed class PlaylistWindow : Window
             this.draggingTitlebar = true;
             this.titlebarDragOffset = mouse - origin;
         }
+        if (hovered)
+        {
+            ImGui.SetMouseCursor(ImGuiMouseCursor.ResizeAll);
+            if (this.plugin.Configuration.ShowHoverHints)
+                ImGui.SetTooltip("Drag to move playlist");
+        }
 
         if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
         {
@@ -209,10 +255,11 @@ public sealed class PlaylistWindow : Window
 
     private void DrawTitleBarButtons(Vector2 origin, Vector2 baseSize, float scale)
     {
-        if (SkinButton.Draw(this.plugin.CurrentSkin, "shade_playlist", "PLAYLIST_COLLAPSE_SELECTED", origin + new Vector2(baseSize.X - 21, 3) * scale, new Vector2(9, 9) * scale))
+        var shadeTooltip = this.plugin.Configuration.PlaylistWindowShade ? "Restore playlist" : "Minimize playlist";
+        if (SkinButton.Draw(this.plugin.CurrentSkin, "shade_playlist", "PLAYLIST_COLLAPSE_SELECTED", origin + new Vector2(baseSize.X - 21, 3) * scale, new Vector2(9, 9) * scale, this.Hint(shadeTooltip)))
             this.ToggleShade();
 
-        if (SkinButton.Draw(this.plugin.CurrentSkin, "close_playlist", "PLAYLIST_CLOSE_SELECTED", origin + new Vector2(baseSize.X - 11, 3) * scale, new Vector2(9, 9) * scale))
+        if (SkinButton.Draw(this.plugin.CurrentSkin, "close_playlist", "PLAYLIST_CLOSE_SELECTED", origin + new Vector2(baseSize.X - 11, 3) * scale, new Vector2(9, 9) * scale, this.Hint("Close playlist")))
         {
             this.plugin.Configuration.PlaylistWindowVisible = false;
             this.plugin.Save();
@@ -342,23 +389,14 @@ public sealed class PlaylistWindow : Window
 
     private void OpenPlaylistSearch()
     {
+        this.closePlaylistSearchAfterDraw = false;
         this.playlistSearchVisible = true;
         this.focusPlaylistSearch = true;
     }
 
-    private void TogglePlaylistSearch()
-    {
-        if (this.playlistSearchVisible)
-        {
-            this.ClosePlaylistSearch();
-            return;
-        }
-
-        this.OpenPlaylistSearch();
-    }
-
     private void ClosePlaylistSearch()
     {
+        this.closePlaylistSearchAfterDraw = false;
         this.playlistSearch = string.Empty;
         this.playlistSearchVisible = false;
         this.focusPlaylistSearch = false;
@@ -409,6 +447,7 @@ public sealed class PlaylistWindow : Window
             | ImGuiWindowFlags.NoSavedSettings
             | ImGuiWindowFlags.NoCollapse
             | ImGuiWindowFlags.NoNavFocus);
+        var searchHovered = ImGui.IsWindowHovered(ImGuiHoveredFlags.RootAndChildWindows);
 
         if (visible)
         {
@@ -427,11 +466,13 @@ public sealed class PlaylistWindow : Window
                 "FIND TRACK IN PLAYLIST",
                 ref this.playlistSearch,
                 128);
+            if (this.plugin.Configuration.ShowHoverHints && ImGui.IsItemHovered())
+                ImGui.SetTooltip("Type a track name");
 
             ImGui.SameLine(0, 3 * scale);
             if (ImGui.Button("X##close_playlist_search", new Vector2(closeWidth, ImGui.GetFrameHeight())))
                 this.ClosePlaylistSearch();
-            if (ImGui.IsItemHovered())
+            if (this.plugin.Configuration.ShowHoverHints && ImGui.IsItemHovered())
                 ImGui.SetTooltip("Close search");
 
             if (this.playlistSearchVisible)
@@ -445,6 +486,13 @@ public sealed class PlaylistWindow : Window
         ImGui.End();
         ImGui.PopStyleColor(9);
         ImGui.PopStyleVar(7);
+
+        if (!searchHovered
+            && (ImGui.IsMouseClicked(ImGuiMouseButton.Left)
+                || ImGui.IsMouseClicked(ImGuiMouseButton.Right)))
+        {
+            this.closePlaylistSearchAfterDraw = true;
+        }
     }
 
     private List<int> SearchPlaylistIndices()
@@ -533,24 +581,19 @@ public sealed class PlaylistWindow : Window
 
     private void ProcessPendingTrackActions()
     {
-        if (this.pendingPlayIndex >= 0)
-        {
-            var index = this.pendingPlayIndex;
-            this.pendingPlayIndex = -1;
-            if (index >= 0 && index < this.plugin.Configuration.Playlist.Count)
-            {
-                this.plugin.Configuration.CurrentIndex = index;
-                this.plugin.Save();
-                this.controller.ApplyCurrent();
-                this.lastScrolledToIndex = -1;
-            }
-        }
-
         if (this.pendingMoveAfterCurrentIndex >= 0)
         {
             var index = this.pendingMoveAfterCurrentIndex;
             this.pendingMoveAfterCurrentIndex = -1;
             this.controller.MovePlaylistEntryAfterCurrent(index);
+            this.lastScrolledToIndex = -1;
+        }
+
+        if (this.pendingMoveToTopIndex >= 0)
+        {
+            var index = this.pendingMoveToTopIndex;
+            this.pendingMoveToTopIndex = -1;
+            this.controller.MovePlaylistEntryToTop(index);
             this.lastScrolledToIndex = -1;
         }
 
@@ -562,10 +605,29 @@ public sealed class PlaylistWindow : Window
             this.lastScrolledToIndex = -1;
         }
 
+        if (this.pendingRescanInfoIndex >= 0)
+        {
+            var index = this.pendingRescanInfoIndex;
+            this.pendingRescanInfoIndex = -1;
+            this.controller.RescanPlaylistEntryMetadata(index);
+        }
+
         if (this.pendingRemovePopup)
         {
             this.pendingRemovePopup = false;
             ImGui.OpenPopup("remove_track");
+        }
+
+        if (this.pendingFileInfoPopup)
+        {
+            this.pendingFileInfoPopup = false;
+            ImGui.OpenPopup("playlist_file_info");
+        }
+
+        if (this.pendingToggleSettings)
+        {
+            this.pendingToggleSettings = false;
+            this.plugin.ToggleSettingsWindow();
         }
     }
 
@@ -726,14 +788,12 @@ public sealed class PlaylistWindow : Window
         ImGui.PushStyleColor(ImGuiCol.HeaderHovered, colors.SelectedBackground);
         ImGui.PushStyleColor(ImGuiCol.HeaderActive, colors.SelectedBackground);
         ImGui.PushStyleColor(ImGuiCol.Border, colors.SelectedBackground);
+        ImGui.PushStyleColor(ImGuiCol.Separator, this.plugin.CurrentSkin.GenColors.Divider);
 
         if (ImGui.BeginPopup("track_context"))
         {
             open = true;
             ImGui.SetWindowFontScale(scale);
-            if (ImGui.Selectable("PLAY NOW"))
-                this.pendingPlayIndex = index;
-
             var playlist = this.plugin.Configuration.Playlist;
             var anchor = this.controller.AppliedEntry() ?? this.controller.CurrentEntry();
             var anchorIndex = anchor is null ? -1 : playlist.IndexOf(anchor);
@@ -741,8 +801,13 @@ public sealed class PlaylistWindow : Window
                 && !ReferenceEquals(entry, anchor)
                 && index != anchorIndex + 1;
             ImGui.BeginDisabled(!canMoveAfterCurrent);
-            if (ImGui.Selectable("MOVE AFTER CURRENT"))
+            if (ImGui.Selectable("PLAY NEXT"))
                 this.pendingMoveAfterCurrentIndex = index;
+            ImGui.EndDisabled();
+
+            ImGui.BeginDisabled(index == 0);
+            if (ImGui.Selectable("MOVE TO TOP"))
+                this.pendingMoveToTopIndex = index;
             ImGui.EndDisabled();
 
             ImGui.BeginDisabled(index == playlist.Count - 1);
@@ -755,16 +820,23 @@ public sealed class PlaylistWindow : Window
             this.DrawTrackVfxMenu(entry);
 
             ImGui.Separator();
+            this.DrawTrackFileInfoMenu(index, entry);
+
+            ImGui.Separator();
             if (ImGui.Selectable("REMOVE"))
             {
                 this.pendingRemoveIndex = index;
                 this.pendingRemovePopup = true;
             }
 
+            ImGui.Separator();
+            if (ImGui.Selectable("SETTINGS"))
+                this.pendingToggleSettings = true;
+
             ImGui.EndPopup();
         }
 
-        ImGui.PopStyleColor(6);
+        ImGui.PopStyleColor(7);
         ImGui.PopStyleVar(2);
         return open;
     }
@@ -802,6 +874,139 @@ public sealed class PlaylistWindow : Window
 
         ImGui.EndMenu();
     }
+
+    private void DrawTrackFileInfoMenu(int index, PlaylistEntry entry)
+    {
+        if (!ImGui.BeginMenu("FILE INFO"))
+            return;
+
+        this.DrawTrackFileInfoContents(index, entry);
+        ImGui.EndMenu();
+    }
+
+    private void DrawTrackFileInfoContents(int index, PlaylistEntry entry)
+    {
+        this.DrawTrackInfoValue("TRACK", entry.Label);
+
+        var musicModDirectory = this.plugin.Configuration.SelectedModDirectory;
+        if (this.plugin.Configuration.DualSourceMode)
+        {
+            this.DrawTrackInfoValue("MUSIC MOD", this.ModName(musicModDirectory), musicModDirectory);
+            var vfxModDirectory = this.controller.EmoteSourceModDirectory;
+            this.DrawTrackInfoValue("VFX MOD", this.ModName(vfxModDirectory), vfxModDirectory);
+        }
+        else
+        {
+            this.DrawTrackInfoValue("MOD", this.ModName(musicModDirectory), musicModDirectory);
+        }
+
+        this.DrawTrackInfoValue("GROUP", entry.OptionGroup);
+        this.DrawTrackInfoValue("OPTION", entry.OptionName);
+        this.DrawTrackInfoValue("AUDIO", AudioInfoLabel(entry));
+        this.DrawTrackInfoValue("VFX", this.EffectiveTrackVfxLabel(entry));
+
+        var filePath = entry.ScdPath;
+        this.DrawTrackInfoValue(
+            "FILE PATH",
+            string.IsNullOrWhiteSpace(filePath) ? "NOT FOUND" : CompactPath(filePath, 64),
+            filePath,
+            alwaysShowTooltip: true);
+
+        ImGui.Separator();
+        ImGui.BeginDisabled(string.IsNullOrWhiteSpace(filePath));
+        if (ImGui.Selectable("COPY FILE PATH"))
+        {
+            ImGui.SetClipboardText(filePath);
+            this.controller.SetStatus("Copied audio file path.");
+        }
+        ImGui.EndDisabled();
+
+        if (ImGui.Selectable("RESCAN INFO"))
+            this.pendingRescanInfoIndex = index;
+    }
+
+    private void DrawFileInfoPopup(float scale)
+    {
+        var colors = this.plugin.CurrentSkin.PlaylistColors;
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(6, 5) * scale);
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(4, 3) * scale);
+        ImGui.PushStyleColor(ImGuiCol.PopupBg, colors.Background);
+        ImGui.PushStyleColor(ImGuiCol.Text, colors.Text);
+        ImGui.PushStyleColor(ImGuiCol.Header, colors.SelectedBackground);
+        ImGui.PushStyleColor(ImGuiCol.HeaderHovered, colors.SelectedBackground);
+        ImGui.PushStyleColor(ImGuiCol.HeaderActive, colors.SelectedBackground);
+        ImGui.PushStyleColor(ImGuiCol.Border, colors.SelectedBackground);
+
+        var open = false;
+        if (ImGui.BeginPopup("playlist_file_info"))
+        {
+            open = true;
+            ImGui.SetWindowFontScale(scale);
+            var index = this.fileInfoPopupIndex;
+            if (index >= 0 && index < this.plugin.Configuration.Playlist.Count)
+                this.DrawTrackFileInfoContents(index, this.plugin.Configuration.Playlist[index]);
+            else
+                ImGui.TextDisabled("NO TRACK SELECTED");
+
+            ImGui.EndPopup();
+        }
+
+        this.fileInfoPopupOpen = open;
+        ImGui.PopStyleColor(6);
+        ImGui.PopStyleVar(2);
+    }
+
+    private void DrawTrackInfoValue(string label, string value, string tooltip = "", bool alwaysShowTooltip = false)
+    {
+        ImGui.TextDisabled(label);
+        ImGui.TextUnformatted(string.IsNullOrWhiteSpace(value) ? "NONE" : value);
+        if ((alwaysShowTooltip || this.plugin.Configuration.ShowHoverHints)
+            && ImGui.IsItemHovered()
+            && !string.IsNullOrWhiteSpace(tooltip))
+            ImGui.SetTooltip(tooltip);
+    }
+
+    private string ModName(string directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory))
+            return "NOT SELECTED";
+
+        var mod = this.controller.Mods.FirstOrDefault(candidate =>
+            string.Equals(candidate.Directory, directory, StringComparison.OrdinalIgnoreCase));
+        return string.IsNullOrWhiteSpace(mod.Name) ? directory : mod.Name;
+    }
+
+    private string EffectiveTrackVfxLabel(PlaylistEntry entry)
+    {
+        if (!string.IsNullOrWhiteSpace(entry.VisualSetName))
+            return this.controller.VisualSetLabel(entry.VisualSetName);
+
+        var playlistSet = this.plugin.Configuration.DefaultVisualSetName;
+        return string.IsNullOrWhiteSpace(playlistSet)
+            ? "MOD DEFAULTS"
+            : this.controller.VisualSetLabel(playlistSet);
+    }
+
+    private static string AudioInfoLabel(PlaylistEntry entry)
+    {
+        var parts = new List<string>();
+        if (entry.DurationSeconds > 0)
+            parts.Add(FormatDuration(entry.DurationSeconds));
+        else if (!string.IsNullOrWhiteSpace(entry.Duration))
+            parts.Add(entry.Duration.Trim());
+
+        if (entry.BitrateKbps > 0)
+            parts.Add($"{entry.BitrateKbps} kbps");
+        if (entry.SampleRate > 0)
+            parts.Add($"{entry.SampleRate / 1000.0:0.#} kHz");
+
+        return parts.Count == 0 ? "NOT SCANNED" : string.Join(" · ", parts);
+    }
+
+    private static string CompactPath(string path, int maxLength)
+        => path.Length <= maxLength
+            ? path
+            : $"...{path[(path.Length - maxLength + 3)..]}";
 
     private void SetTrackDisplayName(PlaylistEntry entry, string displayName)
     {
@@ -877,6 +1082,12 @@ public sealed class PlaylistWindow : Window
             && mouse.Y >= handleRect.Y && mouse.Y <= handleRect.Y + handleSize.Y;
         var overTrack = mouse.X >= scrollbarX && mouse.X <= scrollbarX + handleWidth
             && mouse.Y >= trackTop && mouse.Y <= trackTop + trackHeight;
+        if (interactive && overTrack)
+        {
+            ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            if (this.plugin.Configuration.ShowHoverHints)
+                ImGui.SetTooltip("Scroll playlist");
+        }
 
         if (interactive && overHandle && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
         {
@@ -946,48 +1157,74 @@ public sealed class PlaylistWindow : Window
         ImGui.PopClipRect();
     }
 
-    private void DrawBottomButtons(Vector2 origin, Vector2 baseSize, float scale)
+    private void DrawBottomButtons(Vector2 origin, Vector2 baseSize, float scale, bool searchCloseConsumed)
     {
         // Buttons in PLEDIT bottom corners are 22x18, 12px above the window bottom
         // (graphic row at baseSize.Y - 30), spaced 29px apart starting at x=14.
         var buttonY = baseSize.Y - 30;
-        if (this.BottomButton("add", origin + new Vector2(14, buttonY) * scale, new Vector2(22, 18) * scale))
+        if (this.BottomButton("add", origin + new Vector2(14, buttonY) * scale, new Vector2(22, 18) * scale, "Add tracks"))
             this.plugin.AddTracksWindow.IsOpen = !this.plugin.AddTracksWindow.IsOpen;
 
-        if (this.BottomButton("rem", origin + new Vector2(43, buttonY) * scale, new Vector2(22, 18) * scale))
+        if (this.BottomButton("rem", origin + new Vector2(43, buttonY) * scale, new Vector2(22, 18) * scale, "Remove options")
+            && !this.remMenuOpen)
         {
-            this.remMenuOpen = !this.remMenuOpen;
+            this.remMenuOpen = true;
+            this.miscMenuOpen = false;
+            this.listMenuOpen = false;
             this.remMenuOpenedFrame = ImGui.GetFrameCount();
             this.remMenuPosition = origin + new Vector2(43, buttonY) * scale;
         }
 
-        var searchClicked = this.BottomButton("sel", origin + new Vector2(72, buttonY) * scale, new Vector2(22, 18) * scale);
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(this.playlistSearchVisible ? "Close track search" : "Find track in playlist");
-        if (searchClicked)
-            this.TogglePlaylistSearch();
+        var searchTooltip = this.playlistSearchVisible ? "Close track search" : "Find track in playlist";
+        var searchPos = origin + new Vector2(72, buttonY) * scale;
+        var searchSize = new Vector2(22, 18) * scale;
+        var searchClicked = this.BottomButton("sel", searchPos, searchSize, searchTooltip);
+        if (searchClicked && !searchCloseConsumed)
+        {
+            this.remMenuOpen = false;
+            this.miscMenuOpen = false;
+            this.listMenuOpen = false;
+            if (this.playlistSearchVisible)
+                this.ClosePlaylistSearch();
+            else
+                this.OpenPlaylistSearch();
+        }
 
-        if (this.BottomButton("misc", origin + new Vector2(101, buttonY) * scale, new Vector2(22, 18) * scale))
-            this.controller.RescanPlaylistMetadata();
+        if (this.BottomButton("misc", origin + new Vector2(101, buttonY) * scale, new Vector2(22, 18) * scale, "Misc options")
+            && !this.miscMenuOpen)
+        {
+            this.miscMenuOpen = true;
+            this.remMenuOpen = false;
+            this.listMenuOpen = false;
+            this.miscMenuOpenedFrame = ImGui.GetFrameCount();
+            this.miscMenuPosition = origin + new Vector2(101, buttonY) * scale;
+        }
 
-        if (this.BottomButton("list_opts", origin + new Vector2(baseSize.X - 45, buttonY) * scale, new Vector2(25, 18) * scale))
-            this.plugin.OpenSettingsWindow();
+        if (this.BottomButton("list_opts", origin + new Vector2(baseSize.X - 45, buttonY) * scale, new Vector2(25, 18) * scale, "Playlist options")
+            && !this.listMenuOpen)
+        {
+            this.listMenuOpen = true;
+            this.remMenuOpen = false;
+            this.miscMenuOpen = false;
+            this.listMenuOpenedFrame = ImGui.GetFrameCount();
+            this.listMenuPosition = origin + new Vector2(baseSize.X - 44, buttonY) * scale;
+        }
 
         // Mini transport controls baked into the bottom-right corner. Webamp layout:
         // action buttons at top:22, left:3 within the 150px corner, 10x10 each.
         var transportY = baseSize.Y - 16;
         var corner = baseSize.X - 150;
-        if (this.BottomButton("pl_prev", origin + new Vector2(corner + 3, transportY) * scale, new Vector2(10, 10) * scale))
+        if (this.BottomButton("pl_prev", origin + new Vector2(corner + 3, transportY) * scale, new Vector2(10, 10) * scale, "Previous track"))
             this.controller.ApplyRelative(-1);
-        if (this.BottomButton("pl_play", origin + new Vector2(corner + 13, transportY) * scale, new Vector2(10, 10) * scale))
+        if (this.BottomButton("pl_play", origin + new Vector2(corner + 13, transportY) * scale, new Vector2(10, 10) * scale, "Play selected track"))
             this.controller.ApplyCurrent();
-        if (this.BottomButton("pl_pause", origin + new Vector2(corner + 23, transportY) * scale, new Vector2(10, 10) * scale))
+        if (this.BottomButton("pl_pause", origin + new Vector2(corner + 23, transportY) * scale, new Vector2(10, 10) * scale, "Pause"))
             this.controller.PauseCurrent();
-        if (this.BottomButton("pl_stop", origin + new Vector2(corner + 33, transportY) * scale, new Vector2(10, 10) * scale))
+        if (this.BottomButton("pl_stop", origin + new Vector2(corner + 33, transportY) * scale, new Vector2(10, 10) * scale, "Stop"))
             this.controller.StopCurrent();
-        if (this.BottomButton("pl_next", origin + new Vector2(corner + 43, transportY) * scale, new Vector2(10, 10) * scale))
+        if (this.BottomButton("pl_next", origin + new Vector2(corner + 43, transportY) * scale, new Vector2(10, 10) * scale, "Next track"))
             this.controller.ApplyRelative(1);
-        if (this.BottomButton("pl_eject", origin + new Vector2(corner + 53, transportY) * scale, new Vector2(10, 10) * scale))
+        if (this.BottomButton("pl_eject", origin + new Vector2(corner + 53, transportY) * scale, new Vector2(10, 10) * scale, "Add tracks"))
             this.plugin.AddTracksWindow.IsOpen = !this.plugin.AddTracksWindow.IsOpen;
     }
 
@@ -1009,12 +1246,13 @@ public sealed class PlaylistWindow : Window
         var mouse = ImGui.GetIO().MousePos;
         var menuHovered = IsInRect(mouse, barPos, buttonPos + itemSize);
 
-        this.DrawRemMenuSidebar(barPos, sidebarSize);
-        var clickedAll = this.DrawRemMenuItem("rem_all", allPos, itemSize, "PLAYLIST_REM_ALL", "PLAYLIST_REM_ALL_PRESSED", "REM ALL");
-        var clickedCrop = this.DrawRemMenuItem("rem_crop", cropPos, itemSize, "PLAYLIST_REM_CROP", "PLAYLIST_REM_CROP_PRESSED", "CROP");
-        var clickedSel = this.DrawRemMenuItem("rem_sel", selPos, itemSize, "PLAYLIST_REM_SEL", "PLAYLIST_REM_SEL_PRESSED", "REM SEL");
+        this.DrawPlaylistMenuSidebar("PLAYLIST_REM_SIDEBAR", barPos, sidebarSize);
+        var clickedAll = this.DrawRemMenuItem("rem_all", allPos, itemSize, "PLAYLIST_REM_ALL", "PLAYLIST_REM_ALL_PRESSED", "REM ALL", "Clear the playlist");
+        var clickedCrop = this.DrawRemMenuItem("rem_crop", cropPos, itemSize, "PLAYLIST_REM_CROP", "PLAYLIST_REM_CROP_PRESSED", "CROP", "Keep only the selected track");
+        var clickedSel = this.DrawRemMenuItem("rem_sel", selPos, itemSize, "PLAYLIST_REM_SEL", "PLAYLIST_REM_SEL_PRESSED", "REM SEL", "Remove the selected track");
+        var menuReady = ImGui.GetFrameCount() > this.remMenuOpenedFrame;
 
-        if (clickedSel)
+        if (menuReady && clickedSel)
         {
             this.pendingRemoveIndex = this.plugin.Configuration.CurrentIndex;
             this.remMenuOpen = false;
@@ -1024,7 +1262,7 @@ public sealed class PlaylistWindow : Window
                 this.controller.SetStatus("Select a playlist entry first.");
         }
 
-        if (clickedCrop)
+        if (menuReady && clickedCrop)
         {
             this.remMenuOpen = false;
             var index = this.plugin.Configuration.CurrentIndex;
@@ -1034,7 +1272,7 @@ public sealed class PlaylistWindow : Window
                 this.controller.SetStatus("Select a playlist entry first.");
         }
 
-        if (clickedAll)
+        if (menuReady && clickedAll)
         {
             this.remMenuOpen = false;
             ImGui.OpenPopup("clear_playlist");
@@ -1048,14 +1286,166 @@ public sealed class PlaylistWindow : Window
         }
     }
 
-    private bool DrawRemMenuItem(string id, Vector2 pos, Vector2 size, string sprite, string pressedSprite, string fallbackLabel)
+    private void DrawMiscMenu(float scale)
+    {
+        if (!this.miscMenuOpen)
+            return;
+
+        var sidebarSize = new Vector2(3, 36) * scale;
+        var itemSize = new Vector2(22, 18) * scale;
+        var optionsPos = this.miscMenuPosition;
+        var fileInfoPos = optionsPos - new Vector2(0, itemSize.Y);
+        var barPos = new Vector2(
+            this.miscMenuPosition.X - sidebarSize.X,
+            this.miscMenuPosition.Y + itemSize.Y - sidebarSize.Y);
+        var mouse = ImGui.GetIO().MousePos;
+        var menuHovered = IsInRect(mouse, barPos, this.miscMenuPosition + itemSize);
+
+        this.DrawPlaylistMenuSidebar("PLAYLIST_MISC_SIDEBAR", barPos, sidebarSize);
+        var clickedFileInfo = this.DrawRemMenuItem(
+            "misc_file_info",
+            fileInfoPos,
+            itemSize,
+            "PLAYLIST_MISC_FILE_INFO",
+            "PLAYLIST_MISC_FILE_INFO_PRESSED",
+            "FILE INFO",
+            "Show selected track details");
+        var clickedOptions = this.DrawRemMenuItem(
+            "misc_options",
+            optionsPos,
+            itemSize,
+            "PLAYLIST_MISC_OPTIONS",
+            "PLAYLIST_MISC_OPTIONS_PRESSED",
+            "OPTIONS",
+            "Open or close settings");
+        var menuReady = ImGui.GetFrameCount() > this.miscMenuOpenedFrame;
+
+        if (menuReady && clickedFileInfo)
+        {
+            this.miscMenuOpen = false;
+            var index = this.plugin.Configuration.CurrentIndex;
+            if (index >= 0 && index < this.plugin.Configuration.Playlist.Count)
+            {
+                this.fileInfoPopupIndex = index;
+                this.pendingFileInfoPopup = true;
+            }
+            else
+            {
+                this.controller.SetStatus("Select a playlist entry first.");
+            }
+        }
+
+        if (menuReady && clickedOptions)
+        {
+            this.miscMenuOpen = false;
+            this.plugin.ToggleSettingsWindow();
+        }
+
+        if (ImGui.GetFrameCount() > this.miscMenuOpenedFrame
+            && !menuHovered
+            && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        {
+            this.miscMenuOpen = false;
+        }
+    }
+
+    private void DrawListMenu(float scale)
+    {
+        if (!this.listMenuOpen)
+            return;
+
+        var sidebarSize = new Vector2(3, 54) * scale;
+        var itemSize = new Vector2(22, 18) * scale;
+        var loadPos = this.listMenuPosition;
+        var savePos = loadPos - new Vector2(0, itemSize.Y);
+        var newPos = savePos - new Vector2(0, itemSize.Y);
+        var barPos = new Vector2(
+            this.listMenuPosition.X - sidebarSize.X,
+            this.listMenuPosition.Y + itemSize.Y - sidebarSize.Y);
+        var mouse = ImGui.GetIO().MousePos;
+        var menuHovered = IsInRect(mouse, barPos, this.listMenuPosition + new Vector2(25, 18) * scale);
+
+        this.DrawPlaylistMenuSidebar("PLAYLIST_LIST_SIDEBAR", barPos, sidebarSize);
+        var clickedNew = this.DrawRemMenuItem(
+            "list_new",
+            newPos,
+            itemSize,
+            "PLAYLIST_LIST_NEW",
+            "PLAYLIST_LIST_NEW_PRESSED",
+            "NEW LIST",
+            "Clear the current playlist");
+        var clickedSave = this.DrawRemMenuItem(
+            "list_save",
+            savePos,
+            itemSize,
+            "PLAYLIST_LIST_SAVE",
+            "PLAYLIST_LIST_SAVE_PRESSED",
+            "SAVE LIST",
+            "Save the current playlist");
+        var clickedLoad = this.DrawRemMenuItem(
+            "list_load",
+            loadPos,
+            itemSize,
+            "PLAYLIST_LIST_LOAD",
+            "PLAYLIST_LIST_LOAD_PRESSED",
+            "LOAD LIST",
+            "Open saved playlists");
+        var menuReady = ImGui.GetFrameCount() > this.listMenuOpenedFrame;
+
+        if (menuReady && clickedNew)
+        {
+            this.listMenuOpen = false;
+            ImGui.OpenPopup("clear_playlist");
+        }
+
+        if (menuReady && clickedSave)
+        {
+            this.listMenuOpen = false;
+            var activeName = this.plugin.Configuration.ActivePlaylistPresetName;
+            if (string.IsNullOrWhiteSpace(activeName))
+            {
+                this.controller.SetStatus("Enter a name to save this playlist.");
+                this.plugin.OpenPlaylistSettingsWindow();
+            }
+            else
+            {
+                this.controller.SaveCurrentPlaylistAs(activeName);
+            }
+        }
+
+        if (menuReady && clickedLoad)
+        {
+            this.listMenuOpen = false;
+            this.plugin.OpenPlaylistSettingsWindow();
+        }
+
+        if (ImGui.GetFrameCount() > this.listMenuOpenedFrame
+            && !menuHovered
+            && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        {
+            this.listMenuOpen = false;
+        }
+    }
+
+    private bool DrawRemMenuItem(
+        string id,
+        Vector2 pos,
+        Vector2 size,
+        string sprite,
+        string pressedSprite,
+        string fallbackLabel,
+        string tooltip)
     {
         var mouse = ImGui.GetIO().MousePos;
         var hovered = IsInRect(mouse, pos, pos + size);
         var clicked = hovered && ImGui.IsMouseClicked(ImGuiMouseButton.Left);
         var active = hovered && ImGui.IsMouseDown(ImGuiMouseButton.Left);
         if (hovered)
+        {
             ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            if (this.plugin.Configuration.ShowHoverHints)
+                ImGui.SetTooltip(tooltip);
+        }
 
         var spriteName = active ? pressedSprite : sprite;
         if (!this.DrawSpriteForeground(spriteName, pos, size))
@@ -1071,15 +1461,52 @@ public sealed class PlaylistWindow : Window
         return clicked;
     }
 
-    private void DrawRemMenuSidebar(Vector2 pos, Vector2 size)
+    private void DrawPlaylistMenuSidebar(string spriteName, Vector2 pos, Vector2 size)
     {
-        if (this.DrawSpriteForeground("PLAYLIST_REM_SIDEBAR", pos, size))
+        if (this.DrawNarrowSpriteForeground(spriteName, pos, size))
             return;
 
         var colors = this.plugin.CurrentSkin.PlaylistColors;
         var drawList = ImGui.GetForegroundDrawList();
         drawList.AddRectFilled(pos, pos + size, ImGui.GetColorU32(colors.SelectedBackground));
         drawList.AddLine(pos, pos + new Vector2(0, size.Y), ImGui.GetColorU32(colors.Text));
+    }
+
+    private bool DrawNarrowSpriteForeground(string spriteName, Vector2 position, Vector2 size)
+    {
+        if (!WinampSprites.TryGet(spriteName, out var sprite)
+            || !this.plugin.CurrentSkin.TryGetTexture(sprite.Sheet, out var texture)
+            || sprite.Width <= 0)
+        {
+            return false;
+        }
+
+        position = Snap(position);
+        size = Snap(size);
+        var ts = this.plugin.CurrentSkin.TextureScale;
+        var columnWidth = size.X / sprite.Width;
+        var v0 = ((sprite.Y * ts) + 0.5f) / texture.Height;
+        var v1 = (((sprite.Y + sprite.Height) * ts) - 0.5f) / texture.Height;
+        var drawList = ImGui.GetForegroundDrawList();
+
+        // Draw each native column from its pixel centres. The sidebar is only 3px wide
+        // and sits between cyan atlas separators, so a regular bilinear crop leaks cyan.
+        for (var column = 0; column < sprite.Width; column++)
+        {
+            var sourceX = (sprite.X + column) * ts;
+            var u0 = (sourceX + 0.5f) / texture.Width;
+            var u1 = (sourceX + ts - 0.5f) / texture.Width;
+            var x0 = position.X + column * columnWidth;
+            var x1 = column == sprite.Width - 1 ? position.X + size.X : x0 + columnWidth;
+            drawList.AddImage(
+                texture.Handle,
+                new Vector2(x0, position.Y),
+                new Vector2(x1, position.Y + size.Y),
+                new Vector2(u0, v0),
+                new Vector2(u1, v1));
+        }
+
+        return true;
     }
 
     private bool DrawSpriteForeground(string spriteName, Vector2 position, Vector2 size)
@@ -1102,6 +1529,9 @@ public sealed class PlaylistWindow : Window
 
     private static Vector2 Snap(Vector2 value)
         => new(MathF.Floor(value.X + 0.001f), MathF.Floor(value.Y + 0.001f));
+
+    private string Hint(string text)
+        => this.plugin.Configuration.ShowHoverHints ? text : string.Empty;
 
     private void DrawPlaylistInfo(Vector2 origin, Vector2 baseSize, float scale)
     {
@@ -1156,12 +1586,16 @@ public sealed class PlaylistWindow : Window
         }
     }
 
-    private bool BottomButton(string id, Vector2 pos, Vector2 size)
+    private bool BottomButton(string id, Vector2 pos, Vector2 size, string tooltip)
     {
         ImGui.SetCursorScreenPos(pos);
         var clicked = ImGui.InvisibleButton($"##playlist_{id}", size);
         if (ImGui.IsItemHovered())
+        {
             ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            if (this.plugin.Configuration.ShowHoverHints)
+                ImGui.SetTooltip(tooltip);
+        }
         return clicked;
     }
 
@@ -1717,6 +2151,8 @@ public sealed class PlaylistWindow : Window
         var hovered = mouse.X >= gripMin.X && mouse.X <= gripMax.X && mouse.Y >= gripMin.Y && mouse.Y <= gripMax.Y;
         if (hovered || this.resizing)
             ImGui.SetMouseCursor(ImGuiMouseCursor.ResizeAll);
+        if (hovered && this.plugin.Configuration.ShowHoverHints)
+            ImGui.SetTooltip("Drag to resize playlist");
 
         if (hovered && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
         {

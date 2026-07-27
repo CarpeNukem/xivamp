@@ -106,6 +106,9 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService]
     internal static IPluginLog Log { get; private set; } = null!;
 
+    [PluginService]
+    internal static IChatGui ChatGui { get; private set; } = null!;
+
     internal Configuration Configuration { get; }
 
     internal PlaylistPresetStorage PlaylistPresets { get; }
@@ -172,6 +175,21 @@ public sealed class Plugin : IDalamudPlugin
     /// <summary>Mark the configuration dirty; it is flushed to disk at most once per second.</summary>
     internal void Save()
         => this.configDirty = true;
+
+    internal void EchoStatus(string message)
+    {
+        if (!this.Configuration.ShowStatusMessagesInEchoChat || string.IsNullOrWhiteSpace(message))
+            return;
+
+        try
+        {
+            ChatGui.Print(message, "xivAMP");
+        }
+        catch (Exception ex)
+        {
+            Log.Warning("Could not show xivAMP status in Echo chat: {Error}", ex.Message);
+        }
+    }
 
     /// <summary>
     /// Keep the xivAMP windows on screen when the game HUD is hidden (e.g. the "/hud" toggle
@@ -310,6 +328,12 @@ public sealed class Plugin : IDalamudPlugin
 
         this.VfxSetsWindow.IsOpen = false;
         this.SettingsWindow.IsOpen = true;
+    }
+
+    internal void OpenPlaylistSettingsWindow()
+    {
+        this.settingsPanel.SelectPlaylistSettings();
+        this.OpenSettingsWindow();
     }
 
     private void MigrateConfigurationLayout()

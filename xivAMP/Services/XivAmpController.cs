@@ -444,8 +444,8 @@ public sealed class XivAmpController
                 : string.Empty;
             var warning = string.Join("; ", new[] { visualWarning, conditionWarning }.Where(value => !string.IsNullOrWhiteSpace(value)));
             this.Status = string.IsNullOrWhiteSpace(warning)
-                ? $"Applied {entry.Label}"
-                : $"Applied {entry.Label}; {warning}";
+                ? $"Playing {entry.Label}"
+                : $"Playing {entry.Label}; {warning}";
             return;
         }
 
@@ -759,9 +759,35 @@ public sealed class XivAmpController
         anchorIndex = playlist.IndexOf(anchor);
         playlist.Insert(Math.Min(anchorIndex + 1, playlist.Count), entry);
         this.plugin.Configuration.CurrentIndex = selectedEntry is null ? -1 : playlist.IndexOf(selectedEntry);
+        var disabledShuffle = this.plugin.Configuration.ShuffleEnabled;
+        this.plugin.Configuration.ShuffleEnabled = false;
         this.MarkActivePlaylistModified();
         this.plugin.Save();
-        this.Status = $"Moved {entry.Label} after the current track.";
+        this.Status = disabledShuffle
+            ? $"Shuffle off. {entry.Label} will play next."
+            : $"{entry.Label} will play next.";
+    }
+
+    public void MovePlaylistEntryToTop(int sourceIndex)
+    {
+        var playlist = this.plugin.Configuration.Playlist;
+        if (sourceIndex < 0 || sourceIndex >= playlist.Count)
+            return;
+
+        var entry = playlist[sourceIndex];
+        if (sourceIndex == 0)
+        {
+            this.Status = $"{entry.Label} is already at the top.";
+            return;
+        }
+
+        var selectedEntry = this.CurrentEntry();
+        playlist.RemoveAt(sourceIndex);
+        playlist.Insert(0, entry);
+        this.plugin.Configuration.CurrentIndex = selectedEntry is null ? -1 : playlist.IndexOf(selectedEntry);
+        this.MarkActivePlaylistModified();
+        this.plugin.Save();
+        this.Status = $"Moved {entry.Label} to the top.";
     }
 
     public void MovePlaylistEntryToEnd(int sourceIndex)
@@ -1159,6 +1185,31 @@ public sealed class XivAmpController
         this.Status = $"Rescanned {playlist.Count} tracks: {found} found, {missing} missing ({this.audioMetadata.MetadataSourceDescription}).";
     }
 
+    public void RescanPlaylistEntryMetadata(int index)
+    {
+        var playlist = this.plugin.Configuration.Playlist;
+        if (index < 0 || index >= playlist.Count)
+            return;
+
+        var entry = playlist[index];
+        entry.Duration = string.Empty;
+        entry.ScdPath = string.Empty;
+        entry.DurationSeconds = 0;
+        entry.SampleRate = 0;
+        entry.BitrateKbps = 0;
+
+        this.audioMetadata.InvalidateCache();
+        this.audioMetadata.Populate(
+            entry,
+            this.plugin.Configuration.SelectedModDirectory,
+            this.plugin.Penumbra);
+        this.MarkActivePlaylistModified();
+        this.plugin.Save();
+        this.Status = entry.DurationSeconds > 0
+            ? $"Rescanned {entry.Label}: {PlaylistFormat.FormatDuration(entry.DurationSeconds)}, {entry.BitrateKbps} kbps, {entry.SampleRate / 1000.0:0.#} kHz."
+            : $"No audio metadata found for {entry.Label}.";
+    }
+
     public void SetStatus(string status)
         => this.Status = status;
 
@@ -1176,6 +1227,7 @@ public sealed class XivAmpController
             severity,
             DateTimeOffset.UtcNow,
             unchecked(this.Notice.Version + 1));
+        this.plugin.EchoStatus(this.status);
     }
 
     private static StatusNoticeSeverity InferStatusSeverity(string status)
@@ -1233,6 +1285,7 @@ public sealed class XivAmpController
                 "Cropped ",
                 "Deleted ",
                 "Loaded ",
+                "Playing ",
                 "Refreshed ",
                 "Removed ",
                 "Renamed ",
