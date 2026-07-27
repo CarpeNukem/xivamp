@@ -1,5 +1,6 @@
 using Dalamud.Game.Command;
 using Dalamud.Game.Config;
+using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Interface.ImGuiFileDialog;
 using Dalamud.IoC;
 using Dalamud.Plugin;
@@ -16,6 +17,12 @@ public sealed class Plugin : IDalamudPlugin
 {
     private const string CommandName = "/xivamp";
     private const string ShortCommandName = "/xamp";
+    private const ushort ChatWhite = 1;
+    private const ushort ChatWinampOrange = 500;
+    private const ushort ChatSuccess = 504;
+    private const ushort ChatWarning = 31;
+    private const ushort ChatError = 14;
+    private const ushort ChatInfo = 517;
     internal const string DiscordUrl = "https://discord.gg/kxZMbP3C5B";
     internal const string KoFiUrl = "https://ko-fi.com/carpenukem";
 
@@ -137,6 +144,9 @@ public sealed class Plugin : IDalamudPlugin
 
     internal void CloseMainUi()
     {
+        // Release here before closing the windows. Dalamud invokes Window.OnClose after it
+        // observes IsOpen changing to false, so PlayerWindow.OnClose must not call back into
+        // this method or the release status is published twice.
         this.controller.ReleaseControl();
         this.playerWindow.IsOpen = false;
         this.PlaylistWindow.IsOpen = false;
@@ -176,18 +186,41 @@ public sealed class Plugin : IDalamudPlugin
     internal void Save()
         => this.configDirty = true;
 
-    internal void EchoStatus(string message)
+    internal void EchoStatus(string message, StatusNoticeSeverity severity)
     {
         if (!this.Configuration.ShowStatusMessagesInEchoChat || string.IsNullOrWhiteSpace(message))
             return;
 
         try
         {
-            ChatGui.Print(message, "xivAMP");
+            var messageColor = severity switch
+            {
+                StatusNoticeSeverity.Success => ChatSuccess,
+                StatusNoticeSeverity.Warning => ChatWarning,
+                StatusNoticeSeverity.Error => ChatError,
+                _ => ChatInfo,
+            };
+            var statusMessage = new SeStringBuilder()
+                .AddUiForeground(ChatWhite)
+                .AddText("[xiv")
+                .AddUiForegroundOff()
+                .AddUiForeground(ChatWinampOrange)
+                .AddText("AMP")
+                .AddUiForegroundOff()
+                .AddUiForeground(ChatWhite)
+                .AddText("]")
+                .AddUiForegroundOff()
+                .AddText(" ")
+                .AddUiForeground(messageColor)
+                .AddText(message)
+                .AddUiForegroundOff()
+                .BuiltString;
+
+            ChatGui.Print(statusMessage);
         }
         catch (Exception ex)
         {
-            Log.Warning("Could not show xivAMP status in Echo chat: {Error}", ex.Message);
+            Log.Warning("Could not show xivAMP status in Dalamud chat: {Error}", ex.Message);
         }
     }
 
@@ -246,7 +279,7 @@ public sealed class Plugin : IDalamudPlugin
         if (result.Success && result.Value is not null)
         {
             this.CurrentSkin = result.Value;
-            this.controller?.SetStatus(string.IsNullOrWhiteSpace(result.Value.SourcePath)
+            this.controller?.SetLocalStatus(string.IsNullOrWhiteSpace(result.Value.SourcePath)
                 ? "Using built-in skin."
                 : $"Loaded skin {result.Value.Name}.");
             return;

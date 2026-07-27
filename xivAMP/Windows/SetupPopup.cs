@@ -194,7 +194,7 @@ public sealed class SetupPopup : IDisposable
             this.plugin.Configuration.SelectedSkinPath = string.Empty;
             this.plugin.Save();
             this.plugin.LoadConfiguredSkin();
-            this.controller.SetStatus("Restored the built-in skin.", StatusNoticeSeverity.Success);
+            this.controller.SetLocalStatus("Restored the built-in skin.", StatusNoticeSeverity.Success);
         }
 
         ImGui.EndDisabled();
@@ -216,7 +216,7 @@ public sealed class SetupPopup : IDisposable
             this.plugin.Configuration.KeepUiWhenHudHidden = !this.plugin.Configuration.KeepUiWhenHudHidden;
             this.plugin.Save();
             this.plugin.ApplyUiHidePreference();
-            this.controller.SetStatus(
+            this.controller.SetLocalStatus(
                 this.plugin.Configuration.KeepUiWhenHudHidden
                     ? "xivAMP will stay visible when the HUD is hidden."
                     : "xivAMP will hide with the game HUD.");
@@ -231,23 +231,23 @@ public sealed class SetupPopup : IDisposable
         {
             this.plugin.Configuration.ShowHoverHints = !this.plugin.Configuration.ShowHoverHints;
             this.plugin.Save();
-            this.controller.SetStatus(this.plugin.Configuration.ShowHoverHints ? "Hover hints on" : "Hover hints off");
+            this.controller.SetLocalStatus(this.plugin.Configuration.ShowHoverHints ? "Hover hints on" : "Hover hints off");
         }
 
         if (this.DrawFullWidthToggle(
                 "##echo_status_messages",
-                "SHOW STATUS MESSAGES IN ECHO CHAT",
+                "SHOW STATUS MESSAGES IN DALAMUD CHAT",
                 this.plugin.Configuration.ShowStatusMessagesInEchoChat,
                 columnWidth,
-                "Also show xivAMP status updates in the in-game Echo chat channel"))
+                "Also show xivAMP status updates through Dalamud's configured chat channel"))
         {
             this.plugin.Configuration.ShowStatusMessagesInEchoChat =
                 !this.plugin.Configuration.ShowStatusMessagesInEchoChat;
             this.plugin.Save();
-            this.controller.SetStatus(
+            this.controller.SetLocalStatus(
                 this.plugin.Configuration.ShowStatusMessagesInEchoChat
-                    ? "Echo chat status messages on"
-                    : "Echo chat status messages off");
+                    ? "Dalamud chat status messages on"
+                    : "Dalamud chat status messages off");
         }
 
         var doubleSize = this.plugin.Configuration.SkinScale >= 1.5f;
@@ -261,7 +261,7 @@ public sealed class SetupPopup : IDisposable
             this.plugin.Configuration.SkinScale = doubleSize ? 1.0f : 2.0f;
             this.plugin.Save();
             this.plugin.LoadConfiguredSkin();
-            this.controller.SetStatus(doubleSize ? "Player size restored to 1x." : "Player size changed to 2x.");
+            this.controller.SetLocalStatus(doubleSize ? "Player size restored to 1x." : "Player size changed to 2x.");
         }
     }
 
@@ -330,7 +330,7 @@ public sealed class SetupPopup : IDisposable
         {
             this.plugin.Configuration.UseTemporarySettings = !this.plugin.Configuration.UseTemporarySettings;
             this.plugin.Save();
-            this.controller.SetStatus(
+            this.controller.SetLocalStatus(
                 this.plugin.Configuration.UseTemporarySettings
                     ? "Temporary Penumbra settings enabled."
                     : "Persistent Penumbra settings enabled.",
@@ -346,7 +346,7 @@ public sealed class SetupPopup : IDisposable
         {
             this.plugin.Configuration.RedrawAfterApply = !this.plugin.Configuration.RedrawAfterApply;
             this.plugin.Save();
-            this.controller.SetStatus(
+            this.controller.SetLocalStatus(
                 this.plugin.Configuration.RedrawAfterApply
                     ? "Character redraw enabled."
                     : "Character redraw disabled; some visual changes may not appear.",
@@ -363,7 +363,7 @@ public sealed class SetupPopup : IDisposable
         {
             this.plugin.Configuration.StopPlaybackOnMovement = !this.plugin.Configuration.StopPlaybackOnMovement;
             this.plugin.Save();
-            this.controller.SetStatus(
+            this.controller.SetLocalStatus(
                 this.plugin.Configuration.StopPlaybackOnMovement
                     ? "Movement stop enabled."
                     : "Movement stop disabled.",
@@ -548,7 +548,7 @@ public sealed class SetupPopup : IDisposable
         var canUpdateActive = !string.IsNullOrWhiteSpace(activePresetName)
             && (activeModified || !activePresetExists);
         ImGui.BeginDisabled(!canUpdateActive);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##update_active_preset", "UPDATE SAVED", new Vector2(112, ButtonHeight)))
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##update_active_preset", "SAVE CHANGES", new Vector2(112, ButtonHeight)))
         {
             if (activePresetExists)
             {
@@ -566,9 +566,9 @@ public sealed class SetupPopup : IDisposable
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             ImGui.SetTooltip(canUpdateActive
                 ? activePresetExists
-                    ? $"Replace saved '{activePresetName}' with the current playlist."
-                    : $"Recreate the missing saved copy '{activePresetName}'."
-                : "Available after changing a loaded saved playlist.");
+                    ? $"Save the current changes to '{activePresetName}'."
+                    : $"Save a new copy of the missing playlist '{activePresetName}'."
+                : "Available after making changes to a loaded playlist.");
 
         this.BeginSetupColumn();
         const float saveAsButtonWidth = 74;
@@ -1062,11 +1062,11 @@ public sealed class SetupPopup : IDisposable
                 break;
             case SourceChangeKind.AnimationMod:
                 this.controller.SelectAnimationMod(change.Directory);
-                this.controller.SetStatus($"VFX source changed to {this.ModLabel(change.Directory)}.", StatusNoticeSeverity.Success);
+                this.controller.SetLocalStatus($"VFX source changed to {this.ModLabel(change.Directory)}.", StatusNoticeSeverity.Success);
                 break;
             case SourceChangeKind.DualMode:
                 this.controller.SetDualSourceMode(change.Enabled);
-                this.controller.SetStatus(
+                this.controller.SetLocalStatus(
                     change.Enabled ? "Separate VFX / animation mod enabled." : "VFX now uses the music mod.",
                     StatusNoticeSeverity.Success);
                 break;
@@ -1240,7 +1240,7 @@ public sealed class SetupPopup : IDisposable
                 if (ImGui.Selectable("(unchanged)", !hasSelected))
                 {
                     if (set.OptionSelections.Remove(group) && this.SaveVisualSetFile(set))
-                        this.controller.SetStatus($"{group}: unchanged in '{set.Name}'.");
+                        this.controller.SetLocalStatus($"{group}: unchanged in '{set.Name}'.");
                 }
 
                 foreach (var option in options)
@@ -1250,7 +1250,7 @@ public sealed class SetupPopup : IDisposable
                     {
                         set.OptionSelections[group] = option;
                         if (this.SaveVisualSetFile(set))
-                            this.controller.SetStatus($"{group}: {option} in '{set.Name}'.");
+                            this.controller.SetLocalStatus($"{group}: {option} in '{set.Name}'.");
                     }
 
                     if (selected)
@@ -1290,7 +1290,7 @@ public sealed class SetupPopup : IDisposable
 
         if (this.SaveVisualSetFile(set))
         {
-            this.controller.SetStatus(
+            this.controller.SetLocalStatus(
                 $"Removed {missingKeys.Count} missing override{(missingKeys.Count == 1 ? string.Empty : "s")} from '{set.Name}'.",
                 StatusNoticeSeverity.Success);
         }
@@ -1322,7 +1322,7 @@ public sealed class SetupPopup : IDisposable
                     this.plugin.Configuration.DefaultVisualSetName = string.Empty;
                     this.plugin.Save();
                     this.controller.MarkActivePlaylistModified();
-                    this.controller.SetStatus("Playlist fallback VFX disabled.", StatusNoticeSeverity.Success);
+                    this.controller.SetLocalStatus("Playlist fallback VFX disabled.", StatusNoticeSeverity.Success);
                 }
             }
 
@@ -1336,7 +1336,7 @@ public sealed class SetupPopup : IDisposable
                         this.plugin.Configuration.DefaultVisualSetName = set.Name;
                         this.plugin.Save();
                         this.controller.MarkActivePlaylistModified();
-                        this.controller.SetStatus($"Playlist fallback VFX: {set.Name}.", StatusNoticeSeverity.Success);
+                        this.controller.SetLocalStatus($"Playlist fallback VFX: {set.Name}.", StatusNoticeSeverity.Success);
                     }
                 }
 
@@ -1467,7 +1467,7 @@ public sealed class SetupPopup : IDisposable
             this.selectedVisualSetName = copy.Name;
             this.visualSetNameBuffer = copy.Name;
             this.focusVisualSetName = true;
-            this.controller.SetStatus($"Cloned '{selected.Name}' as '{copy.Name}'.");
+            this.controller.SetLocalStatus($"Cloned '{selected.Name}' as '{copy.Name}'.");
         }
         catch (Exception ex)
         {
@@ -1611,7 +1611,7 @@ public sealed class SetupPopup : IDisposable
         set.SuppressFallbackEmote = false;
         if (this.SaveVisualSetFile(set))
         {
-            this.controller.SetStatus(
+            this.controller.SetLocalStatus(
                 $"Reset '{set.Name}': all options unchanged; emote inherits fallback.",
                 StatusNoticeSeverity.Success);
         }
@@ -1645,7 +1645,7 @@ public sealed class SetupPopup : IDisposable
                 set.SuppressFallbackEmote = false;
                 if (this.SaveVisualSetFile(set))
                 {
-                    this.controller.SetStatus(
+                    this.controller.SetLocalStatus(
                         $"'{set.Name}' now inherits the fallback emote.",
                         StatusNoticeSeverity.Success);
                 }
@@ -1657,7 +1657,7 @@ public sealed class SetupPopup : IDisposable
                 set.SuppressFallbackEmote = true;
                 if (this.SaveVisualSetFile(set))
                 {
-                    this.controller.SetStatus(
+                    this.controller.SetLocalStatus(
                         $"Emotes disabled for '{set.Name}'.",
                         StatusNoticeSeverity.Success);
                 }
@@ -1678,7 +1678,7 @@ public sealed class SetupPopup : IDisposable
                     ];
                     if (this.SaveVisualSetFile(set))
                     {
-                        this.controller.SetStatus(
+                        this.controller.SetLocalStatus(
                             $"Emote for '{set.Name}': {item.DisplayName}.",
                             StatusNoticeSeverity.Success);
                     }
@@ -1735,7 +1735,7 @@ public sealed class SetupPopup : IDisposable
         if (!string.IsNullOrWhiteSpace(this.changedItemsError))
             this.controller.SetStatus($"Refreshed VFX options; {this.changedItemsError}");
         else
-            this.controller.SetStatus($"Refreshed VFX options: {this.visualGroups.Count} groups.");
+            this.controller.SetLocalStatus($"Refreshed VFX options: {this.visualGroups.Count} groups.");
     }
 
     private bool MatchesVisualOptionFilter(string group, PenumbraOptionGroup optionGroup, VisualSet set)
@@ -1860,11 +1860,16 @@ public sealed class SetupPopup : IDisposable
             : isRename
                 ? $"Renamed VFX set '{oldName}' to '{name}'."
                 : $"Saved VFX set '{name}'.";
-        this.controller.SetStatus(
-            savedPlaylists.Success
-                ? successMessage
-                : $"{successMessage.TrimEnd('.')} but saved playlists may need cleanup.",
-            savedPlaylists.Success ? StatusNoticeSeverity.Success : StatusNoticeSeverity.Warning);
+        if (savedPlaylists.Success)
+        {
+            this.controller.SetLocalStatus(successMessage, StatusNoticeSeverity.Success);
+        }
+        else
+        {
+            this.controller.SetStatus(
+                $"{successMessage.TrimEnd('.')} but saved playlists may need cleanup.",
+                StatusNoticeSeverity.Warning);
+        }
     }
 
     private void DeleteVisualSet(string modDir, string name)
@@ -1944,11 +1949,16 @@ public sealed class SetupPopup : IDisposable
         this.focusVisualSetName = false;
         this.EnsureSelectedVisualSet(modDir);
         this.plugin.Save();
-        this.controller.SetStatus(
-            savedPlaylists.Success
-                ? $"Deleted VFX set '{set.Name}'."
-                : $"Deleted VFX set '{set.Name}', but saved playlists may need cleanup.",
-            savedPlaylists.Success ? StatusNoticeSeverity.Success : StatusNoticeSeverity.Warning);
+        if (savedPlaylists.Success)
+        {
+            this.controller.SetLocalStatus($"Deleted VFX set '{set.Name}'.", StatusNoticeSeverity.Success);
+        }
+        else
+        {
+            this.controller.SetStatus(
+                $"Deleted VFX set '{set.Name}', but saved playlists may need cleanup.",
+                StatusNoticeSeverity.Warning);
+        }
     }
 
     private Result<int> RenameVisualSetReferences(string oldName, string newName, string modDir)
@@ -2097,7 +2107,7 @@ public sealed class SetupPopup : IDisposable
             new ModEmoteTrigger { EmoteId = item.RowId, Name = item.DisplayName },
         ];
         this.plugin.Save();
-        this.controller.SetStatus($"Fallback emote: {item.DisplayName}.", StatusNoticeSeverity.Success);
+        this.controller.SetLocalStatus($"Fallback emote: {item.DisplayName}.", StatusNoticeSeverity.Success);
     }
 
     private void ClearModEmote(string modDir)
@@ -2105,7 +2115,7 @@ public sealed class SetupPopup : IDisposable
         if (this.plugin.Configuration.ModEmoteSets.Remove(modDir))
         {
             this.plugin.Save();
-            this.controller.SetStatus("Fallback emote disabled.", StatusNoticeSeverity.Success);
+            this.controller.SetLocalStatus("Fallback emote disabled.", StatusNoticeSeverity.Success);
         }
     }
 
@@ -2237,7 +2247,7 @@ public sealed class SetupPopup : IDisposable
         }
         else
         {
-            this.controller.SetStatus($"Loaded skin '{Path.GetFileNameWithoutExtension(path)}'.", StatusNoticeSeverity.Success);
+            this.controller.SetLocalStatus($"Loaded skin '{Path.GetFileNameWithoutExtension(path)}'.", StatusNoticeSeverity.Success);
         }
     }
 

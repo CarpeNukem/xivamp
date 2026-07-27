@@ -17,6 +17,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\xivAMP\PlaylistEntry.cs" Link="PlaylistEntry.cs" />
+    <Compile Include="..\xivAMP\PlaylistFormat.cs" Link="PlaylistFormat.cs" />
     <Compile Include="..\xivAMP\PenumbraModMetadataReader.cs" Link="PenumbraModMetadataReader.cs" />
     <Compile Include="..\xivAMP\Result.cs" Link="Result.cs" />
     <Compile Include="..\xivAMP\Services\StorageScope.cs" Link="Services\StorageScope.cs" />

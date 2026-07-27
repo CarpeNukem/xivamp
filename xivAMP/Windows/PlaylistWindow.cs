@@ -65,6 +65,7 @@ public sealed class PlaylistWindow : Window
     private int pendingMoveToTopIndex = -1;
     private int pendingMoveToEndIndex = -1;
     private int pendingRescanInfoIndex = -1;
+    private bool pendingRescanAll;
     private bool pendingRemovePopup;
     private bool pendingToggleSettings;
     private bool trackContextMenuOpen;
@@ -372,13 +373,12 @@ public sealed class PlaylistWindow : Window
             return string.Empty;
 
         var appliedEntry = this.controller.AppliedEntry() ?? this.controller.CurrentEntry();
-        var duration = appliedEntry?.DurationSeconds ?? this.plugin.Configuration.FallbackTrackDurationSeconds;
-        if (duration <= 0)
-            duration = 180;
+        var duration = appliedEntry?.DurationSeconds ?? 0;
 
         var elapsed = this.plugin.Configuration.EstimatedSeekOffsetSeconds
             + (DateTime.UtcNow - this.plugin.Configuration.LastAppliedAtUtc).TotalSeconds;
-        elapsed = Math.Min(elapsed, duration);
+        if (duration > 0)
+            elapsed = Math.Min(elapsed, duration);
 
         var time = TimeSpan.FromSeconds(Math.Max(0, elapsed));
         return time.TotalHours >= 1 ? time.ToString(@"h\:mm\:ss") : time.ToString(@"m\:ss");
@@ -612,6 +612,12 @@ public sealed class PlaylistWindow : Window
             this.controller.RescanPlaylistEntryMetadata(index);
         }
 
+        if (this.pendingRescanAll)
+        {
+            this.pendingRescanAll = false;
+            this.controller.RescanPlaylistMetadata();
+        }
+
         if (this.pendingRemovePopup)
         {
             this.pendingRemovePopup = false;
@@ -830,6 +836,9 @@ public sealed class PlaylistWindow : Window
             }
 
             ImGui.Separator();
+            if (ImGui.Selectable("RESCAN ALL"))
+                this.pendingRescanAll = true;
+
             if (ImGui.Selectable("SETTINGS"))
                 this.pendingToggleSettings = true;
 
@@ -917,7 +926,7 @@ public sealed class PlaylistWindow : Window
         if (ImGui.Selectable("COPY FILE PATH"))
         {
             ImGui.SetClipboardText(filePath);
-            this.controller.SetStatus("Copied audio file path.");
+            this.controller.SetLocalStatus("Copied audio file path.");
         }
         ImGui.EndDisabled();
 
@@ -1559,15 +1568,14 @@ public sealed class PlaylistWindow : Window
             && this.plugin.Configuration.LastAppliedAtUtc != default)
         {
             var appliedEntry = this.controller.AppliedEntry() ?? this.controller.CurrentEntry();
-            var duration = appliedEntry?.DurationSeconds ?? this.plugin.Configuration.FallbackTrackDurationSeconds;
-            if (duration <= 0)
-                duration = 180;
+            var duration = appliedEntry?.DurationSeconds ?? 0;
 
             // Keep in sync with PlayerWindow.EstimatedElapsedSeconds: include the seek
             // offset and clamp at the current track end until the controller advances.
             var elapsed = this.plugin.Configuration.EstimatedSeekOffsetSeconds
                 + (DateTime.UtcNow - this.plugin.Configuration.LastAppliedAtUtc).TotalSeconds;
-            elapsed = Math.Min(elapsed, duration);
+            if (duration > 0)
+                elapsed = Math.Min(elapsed, duration);
 
             var time = TimeSpan.FromSeconds(Math.Max(0, elapsed));
             var timerLabel = time.TotalHours >= 1
@@ -2090,7 +2098,9 @@ public sealed class PlaylistWindow : Window
     private static string DurationLabel(PlaylistEntry entry)
         => entry.DurationSeconds > 0
             ? FormatDuration(entry.DurationSeconds)
-            : entry.Duration.Trim();
+            : PlaylistFormat.TryParseDuration(entry.Duration, out var seconds)
+                ? FormatDuration(seconds)
+                : "--:--";
 
     private static string FormatDuration(double seconds)
         => PlaylistFormat.FormatDuration(seconds);

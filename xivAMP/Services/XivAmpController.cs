@@ -229,11 +229,18 @@ public sealed class XivAmpController
             ? group.Options.Length
             : 0;
         var supportedGroups = this.groups.Values.Count(value => value.IsSingleSelection);
-        this.Status = count > 0
+        var status = count > 0
             ? $"Refreshed - {count} options in group."
             : this.groups.Count > 0 && supportedGroups == 0
                 ? "Refreshed - no single-selection music groups found."
                 : "Refreshed options.";
+        this.UpdateStatus(
+            status,
+            count > 0
+                ? StatusNoticeSeverity.Success
+                : supportedGroups > 0
+                    ? StatusNoticeSeverity.Info
+                    : StatusNoticeSeverity.Warning);
     }
 
     public bool SelectMod(string directory)
@@ -644,16 +651,26 @@ public sealed class XivAmpController
             return;
         }
 
-        this.ApplyDefaultOption(preserveCurrentIndex: true, paused: true, status: "Paused.");
+        this.ApplyDefaultOption(
+            preserveCurrentIndex: true,
+            paused: true,
+            status: "Paused.",
+            severity: StatusNoticeSeverity.Info);
     }
 
-    public void StopCurrent(string status = "Stopped.")
+    public void StopCurrent(
+        string status = "Stopped.",
+        StatusNoticeSeverity severity = StatusNoticeSeverity.Info)
     {
         // Stop = switch to the group's default/"off" option (applied directly through
         // Penumbra), or clear xivAMP's temporary settings if the group has no off option.
         // This silences the music whether or not an "off" entry exists in the playlist.
         // The current selection is kept, so Play resumes the same track.
-        if (!this.ApplyDefaultOption(preserveCurrentIndex: true, paused: false, status))
+        if (!this.ApplyDefaultOption(
+                preserveCurrentIndex: true,
+                paused: false,
+                status: status,
+                severity: severity))
             return;
 
         // Show a stopped state (no running clock / visualizer) and don't auto-advance.
@@ -702,7 +719,7 @@ public sealed class XivAmpController
             return;
 
         this.ResetMovementStopTracking();
-        this.StopCurrent("Stopped because you moved.");
+        this.StopCurrent("Stopped because you moved.", StatusNoticeSeverity.Warning);
     }
 
     private void ResetMovementStopTracking()
@@ -787,7 +804,7 @@ public sealed class XivAmpController
         this.plugin.Configuration.CurrentIndex = selectedEntry is null ? -1 : playlist.IndexOf(selectedEntry);
         this.MarkActivePlaylistModified();
         this.plugin.Save();
-        this.Status = $"Moved {entry.Label} to the top.";
+        this.UpdateStatus($"Moved {entry.Label} to the top.", StatusNoticeSeverity.Info);
     }
 
     public void MovePlaylistEntryToEnd(int sourceIndex)
@@ -809,7 +826,7 @@ public sealed class XivAmpController
         this.plugin.Configuration.CurrentIndex = selectedEntry is null ? -1 : playlist.IndexOf(selectedEntry);
         this.MarkActivePlaylistModified();
         this.plugin.Save();
-        this.Status = $"Moved {entry.Label} to the end.";
+        this.UpdateStatus($"Moved {entry.Label} to the end.", StatusNoticeSeverity.Info);
     }
 
     public void AddPlaylistEntry(string optionGroup, string optionName)
@@ -1150,7 +1167,7 @@ public sealed class XivAmpController
         this.plugin.Configuration.EstimatedSeekOffsetSeconds = Math.Max(0, seconds);
         this.plugin.Configuration.LastAppliedAtUtc = DateTime.UtcNow;
         this.plugin.Save();
-        this.Status = "Seek is visual-only until audio hook support.";
+        this.SetLocalStatus("Seek is visual-only until audio hook support.");
     }
 
     public void RescanPlaylistMetadata()
@@ -1182,7 +1199,9 @@ public sealed class XivAmpController
         this.MarkActivePlaylistModified();
         this.plugin.Save();
         var missing = playlist.Count - found;
-        this.Status = $"Rescanned {playlist.Count} tracks: {found} found, {missing} missing ({this.audioMetadata.MetadataSourceDescription}).";
+        this.UpdateStatus(
+            $"Rescanned {playlist.Count} tracks: {found} found, {missing} missing ({this.audioMetadata.MetadataSourceDescription}).",
+            missing == 0 ? StatusNoticeSeverity.Success : StatusNoticeSeverity.Warning);
     }
 
     public void RescanPlaylistEntryMetadata(int index)
@@ -1205,13 +1224,24 @@ public sealed class XivAmpController
             this.plugin.Penumbra);
         this.MarkActivePlaylistModified();
         this.plugin.Save();
-        this.Status = entry.DurationSeconds > 0
-            ? $"Rescanned {entry.Label}: {PlaylistFormat.FormatDuration(entry.DurationSeconds)}, {entry.BitrateKbps} kbps, {entry.SampleRate / 1000.0:0.#} kHz."
-            : $"No audio metadata found for {entry.Label}.";
+        var metadataFound = entry.DurationSeconds > 0;
+        this.UpdateStatus(
+            metadataFound
+                ? $"Rescanned {entry.Label}: {PlaylistFormat.FormatDuration(entry.DurationSeconds)}, {entry.BitrateKbps} kbps, {entry.SampleRate / 1000.0:0.#} kHz."
+                : $"No audio metadata found for {entry.Label}.",
+            metadataFound ? StatusNoticeSeverity.Success : StatusNoticeSeverity.Warning);
     }
 
     public void SetStatus(string status)
         => this.Status = status;
+
+    /// <summary>Update UI status without publishing a transient control change to chat.</summary>
+    public void SetLocalStatus(string status)
+        => this.UpdateStatus(status, InferStatusSeverity(status), false);
+
+    /// <summary>Update UI status with an explicit severity without publishing it to chat.</summary>
+    public void SetLocalStatus(string status, StatusNoticeSeverity severity)
+        => this.UpdateStatus(status, severity, false);
 
     /// <summary>
     /// Publish a status with an explicit severity when wording alone would be ambiguous.
@@ -1219,7 +1249,7 @@ public sealed class XivAmpController
     public void SetStatus(string status, StatusNoticeSeverity severity)
         => this.UpdateStatus(status, severity);
 
-    private void UpdateStatus(string status, StatusNoticeSeverity severity)
+    private void UpdateStatus(string status, StatusNoticeSeverity severity, bool publishToChat = true)
     {
         this.status = status ?? string.Empty;
         this.Notice = new StatusNotice(
@@ -1227,7 +1257,8 @@ public sealed class XivAmpController
             severity,
             DateTimeOffset.UtcNow,
             unchecked(this.Notice.Version + 1));
-        this.plugin.EchoStatus(this.status);
+        if (publishToChat)
+            this.plugin.EchoStatus(this.status, severity);
     }
 
     private static StatusNoticeSeverity InferStatusSeverity(string status)
@@ -1262,11 +1293,13 @@ public sealed class XivAmpController
                 "Playlist is empty",
                 "End of playlist",
                 "Saved playlist no longer exists",
+                "Skin did not ",
                 "VFX set no longer exists")
             || ContainsAny(
                 message,
                 " already exists",
                 " already contains",
+                " does not exist",
                 " no longer exists",
                 " not found",
                 " missing option",
@@ -1282,6 +1315,7 @@ public sealed class XivAmpController
                 "Added ",
                 "Applied ",
                 "Cloned ",
+                "Copied ",
                 "Cropped ",
                 "Deleted ",
                 "Loaded ",
@@ -1289,9 +1323,10 @@ public sealed class XivAmpController
                 "Refreshed ",
                 "Removed ",
                 "Renamed ",
+                "Rescanned ",
                 "Reset ",
+                "Restored ",
                 "Saved ",
-                "Stopped ",
                 "Playlist cleared"))
         {
             return StatusNoticeSeverity.Success;
@@ -1488,7 +1523,11 @@ public sealed class XivAmpController
             ? optionGroup.Options[0]
             : string.Empty;
 
-    private bool ApplyDefaultOption(bool preserveCurrentIndex, bool paused, string status)
+    private bool ApplyDefaultOption(
+        bool preserveCurrentIndex,
+        bool paused,
+        string status,
+        StatusNoticeSeverity severity)
     {
         // Playback is stopping/pausing - allow the emote to fire again on the next play.
         this.StopPlaybackEmotes();
@@ -1557,7 +1596,7 @@ public sealed class XivAmpController
         this.plugin.Configuration.IsPaused = paused;
         this.plugin.Configuration.IsStopped = false;
         this.plugin.Save();
-        this.Status = status;
+        this.UpdateStatus(status, severity);
         return true;
     }
 

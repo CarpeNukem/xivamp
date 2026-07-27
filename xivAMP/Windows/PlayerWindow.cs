@@ -39,13 +39,6 @@ public sealed class PlayerWindow : Window
     /// playlist docks flush against the real bottom edge regardless of UI scale/rounding.</summary>
     internal float RenderedHeight { get; private set; }
 
-    public override void OnClose()
-    {
-        // Closing the player UI fully releases control over the music mod:
-        // restore the default option and clear xivAMP's temporary Penumbra settings.
-        this.plugin.CloseMainUi();
-    }
-
     public override void PreDraw()
     {
         // ImGui's default WindowMinSize (32px) would otherwise clamp the shaded
@@ -251,7 +244,10 @@ public sealed class PlayerWindow : Window
         var trackSize = new Vector2(17, 7) * scale;
 
         var duration = this.TrackDurationSeconds();
-        if (!this.plugin.Configuration.IsPaused && !this.plugin.Configuration.IsStopped && !string.IsNullOrWhiteSpace(this.plugin.Configuration.LastAppliedOptionName))
+        if (duration > 0
+            && !this.plugin.Configuration.IsPaused
+            && !this.plugin.Configuration.IsStopped
+            && !string.IsNullOrWhiteSpace(this.plugin.Configuration.LastAppliedOptionName))
         {
             var progress = this.EstimatedProgress(duration);
             var thumbWidth = 10 * scale;
@@ -267,7 +263,7 @@ public sealed class PlayerWindow : Window
             this.controller.SetEstimatedSeek(local * duration);
         }
         if (this.plugin.Configuration.ShowHoverHints && ImGui.IsItemHovered())
-            ImGui.SetTooltip("Seek track");
+            ImGui.SetTooltip(duration > 0 ? "Seek track" : "Track duration unknown");
     }
 
     private bool ShadeHit(Vector2 origin, float scale, string id, float localX, float width, string tooltip)
@@ -355,7 +351,7 @@ public sealed class PlayerWindow : Window
             this.plugin.ToggleSettingsWindow();
 
         if (SkinButton.Draw(this.plugin.CurrentSkin, "eq", "MAIN_EQ_BUTTON", "MAIN_EQ_BUTTON_DEPRESSED", origin + new Vector2(219, 58) * scale, new Vector2(23, 12) * scale))
-            this.controller.SetStatus("EQ is visual-only for now.");
+            this.controller.SetLocalStatus("EQ is visual-only for now.");
 
         var playlistNormal = this.plugin.Configuration.PlaylistWindowVisible ? "MAIN_PLAYLIST_BUTTON_SELECTED" : "MAIN_PLAYLIST_BUTTON";
         var playlistActive = this.plugin.Configuration.PlaylistWindowVisible ? "MAIN_PLAYLIST_BUTTON_DEPRESSED_SELECTED" : "MAIN_PLAYLIST_BUTTON_DEPRESSED";
@@ -545,7 +541,7 @@ public sealed class PlayerWindow : Window
             "MAIN_BALANCE_THUMB",
             "MAIN_BALANCE_THUMB_ACTIVE",
             0.5f,
-            _ => this.controller.SetStatus("Balance is visual-only for now."));
+            _ => this.controller.SetLocalStatus("Balance is visual-only for now."));
     }
 
     private void DrawPositionBar(Vector2 origin, float scale)
@@ -557,7 +553,10 @@ public sealed class PlayerWindow : Window
 
         var duration = this.TrackDurationSeconds();
         var progress = this.EstimatedProgress(duration);
-        if (!this.plugin.Configuration.IsPaused && !this.plugin.Configuration.IsStopped && !string.IsNullOrWhiteSpace(this.plugin.Configuration.LastAppliedOptionName))
+        if (duration > 0
+            && !this.plugin.Configuration.IsPaused
+            && !this.plugin.Configuration.IsStopped
+            && !string.IsNullOrWhiteSpace(this.plugin.Configuration.LastAppliedOptionName))
         {
             var thumbWidth = 29 * scale;
             var thumbX = pos.X + Math.Clamp(progress, 0, 1) * Math.Max(0, size.X - thumbWidth);
@@ -574,7 +573,7 @@ public sealed class PlayerWindow : Window
             this.controller.SetEstimatedSeek(local * duration);
         }
         if (this.plugin.Configuration.ShowHoverHints && ImGui.IsItemHovered())
-            ImGui.SetTooltip("Seek track");
+            ImGui.SetTooltip(duration > 0 ? "Seek track" : "Track duration unknown");
     }
 
     private void DrawHorizontalSlider(
@@ -620,8 +619,12 @@ public sealed class PlayerWindow : Window
 
     private void WriteBgmVolume(uint volume)
     {
-        Plugin.GameConfig.Set(SystemConfigOption.SoundBgm, Math.Clamp(volume, 0u, 100u));
-        this.controller.SetStatus($"BGM volume {volume}%.");
+        volume = Math.Clamp(volume, 0u, 100u);
+        if (this.ReadBgmVolume() == volume)
+            return;
+
+        Plugin.GameConfig.Set(SystemConfigOption.SoundBgm, volume);
+        this.controller.SetLocalStatus($"BGM volume {volume}%.");
     }
 
     private float EstimatedProgress(double duration)
@@ -652,7 +655,7 @@ public sealed class PlayerWindow : Window
         if (entryDuration > 0)
             return entryDuration;
 
-        return Math.Max(1, this.plugin.Configuration.FallbackTrackDurationSeconds <= 0 ? 180 : this.plugin.Configuration.FallbackTrackDurationSeconds);
+        return 0;
     }
 
     private void HandleTitlebarDrag(Vector2 origin, float scale)
@@ -748,6 +751,12 @@ public sealed class PlayerWindow : Window
             return;
 
         var duration = this.TrackDurationSeconds();
+        if (duration <= 0)
+        {
+            // An unknown duration must never cause an arbitrary auto-advance.
+            this.autoAdvancedOptionName = string.Empty;
+            return;
+        }
 
         // Hold the current track an extra "track gap" past its end before advancing, so the
         // next track's Penumbra/Mare sync lands after this one has finished for everyone.

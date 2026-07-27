@@ -49,7 +49,7 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Show hover explanations for controls in the player and playlist windows.</summary>
     public bool ShowHoverHints { get; set; } = true;
 
-    /// <summary>Also publish xivAMP status updates to the in-game Echo chat channel.</summary>
+    /// <summary>Also publish xivAMP status updates through Dalamud's configured chat channel.</summary>
     public bool ShowStatusMessagesInEchoChat { get; set; }
 
     public string SelectedSkinPath { get; set; } = string.Empty;
@@ -116,8 +116,6 @@ public sealed class Configuration : IPluginConfiguration
     public bool IsPaused { get; set; }
 
     public bool IsStopped { get; set; }
-
-    public double FallbackTrackDurationSeconds { get; set; } = 180;
 
     /// <summary>Seconds of silence inserted between auto-advanced tracks (0 = none).</summary>
     public double TrackGapSeconds { get; set; }

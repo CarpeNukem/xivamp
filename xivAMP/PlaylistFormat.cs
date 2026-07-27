@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 
 namespace xivAMP;
 
@@ -8,6 +9,10 @@ namespace xivAMP;
 /// </summary>
 public static class PlaylistFormat
 {
+    private static readonly Regex EmbeddedDurationRegex = new(
+        @"(?<!\d)(\d{1,3}:[0-5]\d(?::[0-5]\d)?)(?!\d)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     public static string EntryKey(string optionGroup, string optionName)
         => $"{optionGroup}\u001F{optionName}";
 
@@ -52,5 +57,20 @@ public static class PlaylistFormat
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Parse the last m:ss or h:mm:ss value embedded in a track or option name.
+    /// Penumbra music mods commonly append durations such as "(00:09:42)".
+    /// </summary>
+    public static bool TryParseEmbeddedDuration(string value, out double seconds)
+    {
+        seconds = 0;
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+
+        var matches = EmbeddedDurationRegex.Matches(value);
+        return matches.Count > 0
+            && TryParseDuration(matches[^1].Groups[1].Value, out seconds);
     }
 }

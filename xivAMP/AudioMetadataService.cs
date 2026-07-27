@@ -19,15 +19,6 @@ public sealed class AudioMetadataService
     /// </summary>
     public void Populate(PlaylistEntry entry, string modDirectory, PenumbraService? penumbra)
     {
-        if (entry.DurationSeconds <= 0 && TryParseDuration(entry.Duration, out var seconds))
-            entry.DurationSeconds = seconds;
-
-        if (entry.DurationSeconds > 0 && entry.SampleRate <= 0)
-            entry.SampleRate = DefaultSampleRate;
-
-        if (entry.DurationSeconds > 0 && entry.BitrateKbps <= 0)
-            entry.BitrateKbps = DefaultBitrateKbps;
-
         if (!string.IsNullOrWhiteSpace(entry.ScdPath) && !File.Exists(entry.ScdPath))
         {
             entry.ScdPath = string.Empty;
@@ -60,7 +51,7 @@ public sealed class AudioMetadataService
             && File.Exists(entry.ScdPath)
             && ScdMetadataReader.TryReadMetadata(entry.ScdPath, out var scdInfo))
         {
-            if (entry.DurationSeconds <= 0 && scdInfo.DurationSeconds > 0)
+            if (scdInfo.DurationSeconds > 0)
                 entry.DurationSeconds = scdInfo.DurationSeconds;
 
             if (entry.SampleRate <= 0 && scdInfo.SampleRate > 0)
@@ -69,6 +60,27 @@ public sealed class AudioMetadataService
             if (entry.BitrateKbps <= 0 && scdInfo.EstimatedBitrateKbps > 0)
                 entry.BitrateKbps = scdInfo.EstimatedBitrateKbps;
         }
+
+        if (entry.DurationSeconds <= 0 && TryParseDuration(entry.Duration, out var seconds))
+            entry.DurationSeconds = seconds;
+
+        if (entry.DurationSeconds <= 0
+            && PlaylistFormat.TryParseEmbeddedDuration(entry.OptionName, out seconds))
+        {
+            entry.DurationSeconds = seconds;
+        }
+
+        if (entry.DurationSeconds <= 0
+            && PlaylistFormat.TryParseEmbeddedDuration(entry.Label, out seconds))
+        {
+            entry.DurationSeconds = seconds;
+        }
+
+        if (entry.DurationSeconds > 0 && entry.SampleRate <= 0)
+            entry.SampleRate = DefaultSampleRate;
+
+        if (entry.DurationSeconds > 0 && entry.BitrateKbps <= 0)
+            entry.BitrateKbps = DefaultBitrateKbps;
     }
 
     public void InvalidateCache()
