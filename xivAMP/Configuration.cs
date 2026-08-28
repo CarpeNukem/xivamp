@@ -49,6 +49,13 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Show hover explanations for controls in the player and playlist windows.</summary>
     public bool ShowHoverHints { get; set; } = true;
 
+    /// <summary>
+    /// Hide the tempo/key/length tags playlist editors append to option names. Display only;
+    /// the stored option name is never rewritten. Off by default so existing playlists keep
+    /// looking the way their owner already knows them.
+    /// </summary>
+    public bool HideTrackMetadata { get; set; }
+
     /// <summary>Also publish xivAMP status updates through Dalamud's configured chat channel.</summary>
     public bool ShowStatusMessagesInEchoChat { get; set; }
 

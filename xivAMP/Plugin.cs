@@ -38,6 +38,9 @@ public sealed class Plugin : IDalamudPlugin
     {
         this.Configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         this.MigrateConfigurationLayout();
+
+        // Mirror the display preference into PlaylistFormat before anything renders a name.
+        PlaylistFormat.HideTrackMetadata = this.Configuration.HideTrackMetadata;
         var configDirectory = PluginInterface.GetPluginConfigDirectory();
         this.PlaylistPresets = new PlaylistPresetStorage(configDirectory, Log);
         this.VisualSets = new VisualSetStorage(configDirectory, Log);
@@ -68,11 +71,11 @@ public sealed class Plugin : IDalamudPlugin
 
         CommandManager.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
-            HelpMessage = "Open xivAMP.",
+            HelpMessage = "Toggle xivAMP. Also: /xivamp play|pause|stop|next|prev|reset.",
         });
         CommandManager.AddHandler(ShortCommandName, new CommandInfo(this.OnCommand)
         {
-            HelpMessage = "Open xivAMP.",
+            HelpMessage = "Toggle xivAMP. Also: /xamp play|pause|stop|next|prev|reset.",
         });
 
         PluginInterface.UiBuilder.Draw += this.DrawUi;
@@ -147,7 +150,17 @@ public sealed class Plugin : IDalamudPlugin
         // Release here before closing the windows. Dalamud invokes Window.OnClose after it
         // observes IsOpen changing to false, so PlayerWindow.OnClose must not call back into
         // this method or the release status is published twice.
-        this.controller.ReleaseControl();
+        try
+        {
+            this.controller.ReleaseControl();
+        }
+        catch (Exception ex)
+        {
+            // Closing must always succeed. A release failure cannot be allowed to leave the
+            // user with a window they are unable to dismiss.
+            Log.Error(ex, "Could not release mod control while closing.");
+        }
+
         this.playerWindow.IsOpen = false;
         this.PlaylistWindow.IsOpen = false;
         this.AddTracksWindow.IsOpen = false;
@@ -188,7 +201,23 @@ public sealed class Plugin : IDalamudPlugin
 
     internal void EchoStatus(string message, StatusNoticeSeverity severity)
     {
-        if (!this.Configuration.ShowStatusMessagesInEchoChat || string.IsNullOrWhiteSpace(message))
+        if (!this.Configuration.ShowStatusMessagesInEchoChat)
+            return;
+
+        this.PrintToChat(message, severity);
+    }
+
+    /// <summary>
+    /// Direct reply to a slash command. Always printed, unlike <see cref="EchoStatus"/>: the
+    /// user typed something and is owed an answer, and the window they would otherwise read
+    /// it in may well be closed. The echo toggle governs unsolicited playback updates.
+    /// </summary>
+    internal void EchoCommandReply(string message, StatusNoticeSeverity severity)
+        => this.PrintToChat(message, severity);
+
+    private void PrintToChat(string message, StatusNoticeSeverity severity)
+    {
+        if (string.IsNullOrWhiteSpace(message))
             return;
 
         try
@@ -308,10 +337,99 @@ public sealed class Plugin : IDalamudPlugin
     }
 
     private void OnFrameworkUpdate(IFramework framework)
-        => this.controller.UpdateMovementStop();
+    {
+        this.controller.UpdateMovementStop();
+        this.controller.UpdateModAvailability();
+    }
 
     private void OnCommand(string command, string args)
-        => this.ToggleMainUi();
+    {
+        var argument = args.Trim();
+        if (argument.Length == 0)
+        {
+            this.ToggleMainUi();
+            return;
+        }
+
+        switch (argument.ToLowerInvariant())
+        {
+            case "reset":
+                this.ResetWindowPositions();
+                return;
+
+            case "play":
+                this.RunTransport(() => this.controller.ApplyCurrent());
+                return;
+
+            case "pause":
+                this.RunTransport(() => this.controller.PauseCurrent());
+                return;
+
+            case "stop":
+                this.RunTransport(() => this.controller.StopCurrent());
+                return;
+
+            case "next":
+                this.RunTransport(() => this.controller.ApplyRelative(1));
+                return;
+
+            case "prev":
+            case "previous":
+                this.RunTransport(() => this.controller.ApplyRelative(-1));
+                return;
+
+            case "help":
+                this.EchoCommandReply(TransportHelp, StatusNoticeSeverity.Info);
+                return;
+
+            default:
+                // Never fall through to the toggle: silently opening or closing the window
+                // after a typo in a macro is worse than saying nothing happened.
+                this.EchoCommandReply($"Unknown command '{argument}'. {TransportHelp}", StatusNoticeSeverity.Warning);
+                return;
+        }
+    }
+
+    private const string TransportHelp =
+        "Usage: /xamp [play|pause|stop|next|prev|reset].";
+
+    /// <summary>
+    /// Run a transport action from a command. Playback control is UI-bound - closing the
+    /// window releases the mod - so a transport command has to bring the UI back first or
+    /// it would act on released control.
+    /// </summary>
+    private void RunTransport(Action action)
+    {
+        if (!this.playerWindow.IsOpen)
+            this.ToggleMainUi();
+
+        action();
+    }
+
+    /// <summary>
+    /// Recentre the player and re-dock the playlist. The skinned titlebar is the only drag
+    /// handle, so a window parked off-screen cannot be recovered by dragging - this is the
+    /// way back.
+    /// </summary>
+    internal void ResetWindowPositions()
+    {
+        this.Configuration.PlaylistDocked = true;
+        this.Configuration.HasPlaylistWindowPosition = false;
+        this.Configuration.PlaylistWindowX = 0;
+        this.Configuration.PlaylistWindowY = 0;
+        this.Configuration.HasAddPopupPosition = false;
+        this.Configuration.AddPopupX = 0;
+        this.Configuration.AddPopupY = 0;
+        this.Save();
+
+        this.playerWindow.RequestPositionReset();
+        this.PlaylistWindow.RequestPositionReset();
+
+        if (!this.playerWindow.IsOpen)
+            this.ToggleMainUi();
+
+        this.controller.SetLocalStatus("Window positions reset.");
+    }
 
     private void OpenConfigUi()
     {

@@ -78,30 +78,23 @@ public sealed class EmoteService
     }
 
     /// <summary>
-    /// Stop any currently active emote on the character. This is used when xivAMP releases
-    /// playback control so a looped play-emote cannot linger after the UI closes.
+    /// Whether the character is in a looping emote right now, regardless of which emote it
+    /// is. Read-only: xivAMP deliberately does not cancel emotes itself - see the note on
+    /// <see cref="XivAmpController"/>'s playback-emote handling.
     /// </summary>
-    public unsafe bool TryStopAll(nint characterAddress, out string error)
+    public unsafe bool IsInEmoteLoop(nint characterAddress)
     {
-        error = string.Empty;
         if (characterAddress == nint.Zero)
-            return true;
+            return false;
 
         try
         {
             var character = (Character*)characterAddress;
-            var mode = character->Mode;
-            var isEmoteMode = mode is CharacterModes.EmoteLoop or CharacterModes.InPositionLoop;
-            if (!isEmoteMode && (mode != CharacterModes.Normal || character->EmoteController.EmoteId == 0))
-                return true;
-
-            character->SetMode(CharacterModes.Normal, 0);
-            return true;
+            return character->Mode is CharacterModes.EmoteLoop or CharacterModes.InPositionLoop;
         }
         catch (Exception ex)
         {
-            this.log.Error(ex, "Could not stop active emotes.");
-            error = ex.Message;
+            this.log.Error(ex, "Could not read character emote mode.");
             return false;
         }
     }

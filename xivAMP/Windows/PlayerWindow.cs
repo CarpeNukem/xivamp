@@ -20,6 +20,8 @@ public sealed class PlayerWindow : Window
     private bool appliedInitialPosition;
     private bool draggingTitlebar;
     private Vector2 dragOffset;
+    private Vector2 lastViewportSize;
+    private bool pendingPositionReset;
     private float scrollOffset;
     private DateTime lastPositionSave;
     private string autoAdvancedOptionName = string.Empty;
@@ -60,16 +62,60 @@ public sealed class PlayerWindow : Window
         // runs before Begin) so it lands on the current frame's mouse position. Deferring this to
         // the next frame made the window trail the cursor - and trail the playlist, which is
         // positioned from the player's Draw the same frame.
+        var screenSize = SkinHelper.ScreenSize(this.plugin.Configuration, this.CurrentSize);
+
+        if (this.pendingPositionReset)
+        {
+            this.pendingPositionReset = false;
+            this.draggingTitlebar = false;
+
+            var viewport = ImGui.GetMainViewport();
+            var centred = viewport.WorkPos + ((viewport.WorkSize - screenSize) * 0.5f);
+            var placed = SkinHelper.ClampToScreen(centred, screenSize);
+
+            this.Position = placed;
+            this.PositionCondition = ImGuiCond.Always;
+            this.appliedInitialPosition = true;
+            this.lastViewportSize = viewport.WorkSize;
+            this.plugin.Configuration.HasPlayerWindowPosition = true;
+            this.plugin.Configuration.PlayerWindowX = placed.X;
+            this.plugin.Configuration.PlayerWindowY = placed.Y;
+            this.plugin.Save();
+            return;
+        }
+
+        // A resolution or window-mode switch moves the goalposts under an already-placed
+        // window: nothing else re-runs the clamp, because the initial restore is long done
+        // and the user is not dragging. Re-clamp whenever the viewport changes size.
+        var viewportSize = ImGui.GetMainViewport().WorkSize;
+        if (viewportSize != this.lastViewportSize)
+        {
+            this.lastViewportSize = viewportSize;
+            if (this.plugin.Configuration.HasPlayerWindowPosition)
+            {
+                this.Position = SkinHelper.ClampToScreen(
+                    new Vector2(this.plugin.Configuration.PlayerWindowX, this.plugin.Configuration.PlayerWindowY),
+                    screenSize);
+                this.PositionCondition = ImGuiCond.Always;
+                this.appliedInitialPosition = true;
+                return;
+            }
+        }
+
         if (this.draggingTitlebar)
         {
-            this.Position = ImGui.GetIO().MousePos - this.dragOffset;
+            this.Position = SkinHelper.ClampToScreen(ImGui.GetIO().MousePos - this.dragOffset, screenSize);
             this.PositionCondition = ImGuiCond.Always;
             return;
         }
 
         if (!this.appliedInitialPosition && this.plugin.Configuration.HasPlayerWindowPosition)
         {
-            this.Position = new Vector2(this.plugin.Configuration.PlayerWindowX, this.plugin.Configuration.PlayerWindowY);
+            // Clamp on restore too: a saved position is only valid for the resolution and
+            // monitor layout it was saved under.
+            this.Position = SkinHelper.ClampToScreen(
+                new Vector2(this.plugin.Configuration.PlayerWindowX, this.plugin.Configuration.PlayerWindowY),
+                screenSize);
             this.PositionCondition = ImGuiCond.Always;
             this.appliedInitialPosition = true;
         }
@@ -698,8 +744,14 @@ public sealed class PlayerWindow : Window
         // Position is applied in PreDraw from the live cursor; just persist it here. The
         // playlist follows the player's actual rendered position via the DockTo in Draw, so
         // both stay in sync and track the cursor without a frame of lag.
-        this.ThrottledSavePosition(mouse - this.dragOffset);
+        this.ThrottledSavePosition(SkinHelper.ClampToScreen(
+            mouse - this.dragOffset,
+            SkinHelper.ScreenSize(this.plugin.Configuration, this.CurrentSize)));
     }
+
+    /// <summary>Recentre on the next frame, where the viewport geometry is available.</summary>
+    internal void RequestPositionReset()
+        => this.pendingPositionReset = true;
 
     private string Hint(string text)
         => this.plugin.Configuration.ShowHoverHints ? text : string.Empty;

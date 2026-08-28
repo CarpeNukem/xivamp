@@ -250,6 +250,22 @@ public sealed class SetupPopup : IDisposable
                     : "Dalamud chat status messages off");
         }
 
+        if (this.DrawFullWidthToggle(
+                "##hide_track_metadata",
+                "HIDE BPM / KEY / LENGTH IN TRACK NAMES",
+                this.plugin.Configuration.HideTrackMetadata,
+                columnWidth,
+                "Hide the tempo, key and length tags playlist editors add to track names.\n\nDisplay only - the track's real name is kept, so sorting and search are unaffected."))
+        {
+            this.plugin.Configuration.HideTrackMetadata = !this.plugin.Configuration.HideTrackMetadata;
+            PlaylistFormat.HideTrackMetadata = this.plugin.Configuration.HideTrackMetadata;
+            this.plugin.Save();
+            this.controller.SetLocalStatus(
+                this.plugin.Configuration.HideTrackMetadata
+                    ? "Track name tags hidden."
+                    : "Track name tags shown.");
+        }
+
         var doubleSize = this.plugin.Configuration.SkinScale >= 1.5f;
         if (this.DrawFullWidthToggle(
                 "##double_player_size",
@@ -263,6 +279,20 @@ public sealed class SetupPopup : IDisposable
             this.plugin.LoadConfiguredSkin();
             this.controller.SetLocalStatus(doubleSize ? "Player size restored to 1x." : "Player size changed to 2x.");
         }
+
+        // Same column setup the toggles above use, so the row lines up with them.
+        this.BeginSetupColumn();
+        if (SkinnedPanel.Button(
+                this.plugin.CurrentSkin,
+                "##reset_window_positions",
+                "RESET WINDOW POSITIONS",
+                new Vector2(columnWidth, ButtonHeight)))
+        {
+            this.plugin.ResetWindowPositions();
+        }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Recentre the player and re-dock the playlist.\n\nAlso available as /xivamp reset.");
     }
 
     public void DrawSettingsFooter(Vector2 position, float width)

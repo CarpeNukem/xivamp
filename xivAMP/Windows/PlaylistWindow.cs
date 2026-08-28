@@ -33,7 +33,6 @@ public sealed class PlaylistWindow : Window
     private bool draggingAddGroupScrollbar;
     private float addGroupScrollbarDragStartY;
     private float addGroupScrollbarDragStartOffset;
-    private int pendingRemoveIndex = -1;
     private bool remMenuOpen;
     private int remMenuOpenedFrame = -1;
     private Vector2 remMenuPosition;
@@ -47,6 +46,8 @@ public sealed class PlaylistWindow : Window
     private bool pendingFileInfoPopup;
     private bool fileInfoPopupOpen;
     private Vector2? dockedPosition;
+    private Vector2 lastViewportSize;
+    private bool pendingPositionReset;
     private bool draggingTitlebar;
     private Vector2 titlebarDragOffset;
     private float scrollOffset;
@@ -61,9 +62,16 @@ public sealed class PlaylistWindow : Window
     private string playlistSearch = string.Empty;
     private bool playlistSearchVisible;
     private bool focusPlaylistSearch;
-    private int pendingMoveAfterCurrentIndex = -1;
-    private int pendingMoveToTopIndex = -1;
-    private int pendingMoveToEndIndex = -1;
+    private readonly List<PlaylistEntry> selection = new();
+    private int selectionAnchor = -1;
+    private SelectionAction pendingSelectionAction = SelectionAction.None;
+    private PlaylistSortMode? pendingSortMode;
+    private bool pendingSortDescending;
+    private bool pendingReverse;
+    private readonly List<PlaylistEntry> pendingSelectionEntries = new();
+    private readonly List<PlaylistEntry> pendingRemoveEntries = new();
+    private readonly List<PlaylistEntry> pendingCropEntries = new();
+    private bool pendingCropPopup;
     private int pendingRescanInfoIndex = -1;
     private bool pendingRescanAll;
     private bool pendingRemovePopup;
@@ -97,9 +105,38 @@ public sealed class PlaylistWindow : Window
 
         // Dragging the titlebar: follow the live cursor. Snap back to docked if dragged close
         // to the docked slot (just below the main window); otherwise undock and remember pos.
+        var screenSize = SkinHelper.ScreenSize(this.plugin.Configuration, this.CurrentSize());
+
+        if (this.pendingPositionReset)
+        {
+            // Docked again, so the playlist simply follows the recentred player.
+            this.pendingPositionReset = false;
+            this.draggingTitlebar = false;
+            this.lastViewportSize = ImGui.GetMainViewport().WorkSize;
+        }
+
+        // See PlayerWindow: re-clamp on a viewport resize. A docked playlist follows the
+        // player and corrects itself, so only the free position needs rescuing here.
+        var viewportSize = ImGui.GetMainViewport().WorkSize;
+        if (viewportSize != this.lastViewportSize)
+        {
+            this.lastViewportSize = viewportSize;
+            if (!this.plugin.Configuration.PlaylistDocked && this.plugin.Configuration.HasPlaylistWindowPosition)
+            {
+                var rescued = SkinHelper.ClampToScreen(
+                    new Vector2(this.plugin.Configuration.PlaylistWindowX, this.plugin.Configuration.PlaylistWindowY),
+                    screenSize);
+                this.plugin.Configuration.PlaylistWindowX = rescued.X;
+                this.plugin.Configuration.PlaylistWindowY = rescued.Y;
+                this.Position = rescued;
+                this.PositionCondition = ImGuiCond.Always;
+                return;
+            }
+        }
+
         if (this.draggingTitlebar)
         {
-            var target = ImGui.GetIO().MousePos - this.titlebarDragOffset;
+            var target = SkinHelper.ClampToScreen(ImGui.GetIO().MousePos - this.titlebarDragOffset, screenSize);
             var snap = DockSnapDistance * SkinHelper.SkinScale(this.plugin.Configuration);
             if (this.dockedPosition is { } dock && Vector2.Distance(target, dock) <= snap)
             {
@@ -129,7 +166,9 @@ public sealed class PlaylistWindow : Window
         }
         else if (this.plugin.Configuration.HasPlaylistWindowPosition)
         {
-            this.Position = new Vector2(this.plugin.Configuration.PlaylistWindowX, this.plugin.Configuration.PlaylistWindowY);
+            this.Position = SkinHelper.ClampToScreen(
+                new Vector2(this.plugin.Configuration.PlaylistWindowX, this.plugin.Configuration.PlaylistWindowY),
+                screenSize);
             this.PositionCondition = ImGuiCond.Always;
         }
     }
@@ -581,27 +620,45 @@ public sealed class PlaylistWindow : Window
 
     private void ProcessPendingTrackActions()
     {
-        if (this.pendingMoveAfterCurrentIndex >= 0)
+        if (this.pendingSortMode is { } sortMode)
         {
-            var index = this.pendingMoveAfterCurrentIndex;
-            this.pendingMoveAfterCurrentIndex = -1;
-            this.controller.MovePlaylistEntryAfterCurrent(index);
+            this.pendingSortMode = null;
+            this.controller.SortPlaylist(sortMode, this.pendingSortDescending);
+
+            // Selection survives (it is held by reference), but the shift-click anchor was
+            // an index into the old order and no longer means anything.
+            this.selectionAnchor = -1;
             this.lastScrolledToIndex = -1;
         }
 
-        if (this.pendingMoveToTopIndex >= 0)
+        if (this.pendingReverse)
         {
-            var index = this.pendingMoveToTopIndex;
-            this.pendingMoveToTopIndex = -1;
-            this.controller.MovePlaylistEntryToTop(index);
+            this.pendingReverse = false;
+            this.controller.ReversePlaylist();
+            this.selectionAnchor = -1;
             this.lastScrolledToIndex = -1;
         }
 
-        if (this.pendingMoveToEndIndex >= 0)
+        if (this.pendingSelectionAction != SelectionAction.None)
         {
-            var index = this.pendingMoveToEndIndex;
-            this.pendingMoveToEndIndex = -1;
-            this.controller.MovePlaylistEntryToEnd(index);
+            var action = this.pendingSelectionAction;
+            var entries = this.pendingSelectionEntries.ToList();
+            this.pendingSelectionAction = SelectionAction.None;
+            this.pendingSelectionEntries.Clear();
+
+            switch (action)
+            {
+                case SelectionAction.Queue:
+                    this.controller.QueuePlaylistEntriesAfterCurrent(entries);
+                    break;
+                case SelectionAction.MoveToTop:
+                    this.controller.MovePlaylistEntriesToTop(entries);
+                    break;
+                case SelectionAction.MoveToEnd:
+                    this.controller.MovePlaylistEntriesToEnd(entries);
+                    break;
+            }
+
             this.lastScrolledToIndex = -1;
         }
 
@@ -624,6 +681,12 @@ public sealed class PlaylistWindow : Window
             ImGui.OpenPopup("remove_track");
         }
 
+        if (this.pendingCropPopup)
+        {
+            this.pendingCropPopup = false;
+            ImGui.OpenPopup("crop_playlist");
+        }
+
         if (this.pendingFileInfoPopup)
         {
             this.pendingFileInfoPopup = false;
@@ -641,6 +704,7 @@ public sealed class PlaylistWindow : Window
     {
         var colors = this.plugin.CurrentSkin.PlaylistColors;
         var playlist = this.plugin.Configuration.Playlist;
+        this.PruneSelection();
         var rowHeight = PlaylistRowHeight(scale);
         var totalContentHeight = playlist.Count * rowHeight;
         var maxScroll = Math.Max(0, totalContentHeight - listSize.Y);
@@ -697,7 +761,7 @@ public sealed class PlaylistWindow : Window
         for (var i = firstVisible; i <= lastVisible && i < playlist.Count; i++)
         {
             var entry = playlist[i];
-            var selected = i == this.plugin.Configuration.CurrentIndex;
+            var selected = this.IsSelected(entry) || i == this.plugin.Configuration.CurrentIndex;
             var nowPlaying = IsEntryIdentity(entry, this.plugin.Configuration.LastAppliedOptionGroup, this.plugin.Configuration.LastAppliedOptionName);
             var label = $"{i + 1}. {entry.Label}";
             if (this.PlaylistUsesMultipleGroups())
@@ -726,26 +790,47 @@ public sealed class PlaylistWindow : Window
             this.DrawRowText(rowStart, rowWidth, rowHeight, label, durationLabel, nowPlaying, scale);
             if (clicked)
             {
+                var io = ImGui.GetIO();
+                if (io.KeyShift)
+                    this.SelectRange(i);
+                else if (io.KeyCtrl)
+                    this.ToggleSelection(i);
+                else
+                    this.SelectSingle(i);
+
                 this.plugin.Configuration.CurrentIndex = i;
                 this.plugin.Save();
             }
 
             if (doubleClicked)
             {
+                this.SelectSingle(i);
                 this.plugin.Configuration.CurrentIndex = i;
                 this.plugin.Save();
                 this.controller.ApplyCurrent();
             }
 
             if (rightClicked)
+            {
+                // Right-clicking outside the selection retargets it, so the menu always
+                // acts on the row being pointed at rather than a stale selection.
+                if (!this.IsSelected(entry))
+                {
+                    this.SelectSingle(i);
+                    this.plugin.Configuration.CurrentIndex = i;
+                }
+
                 ImGui.OpenPopup("track_context");
+            }
 
             if (interactive && ImGui.BeginDragDropSource())
             {
                 var payloadBytes = new byte[sizeof(int)];
                 BitConverter.TryWriteBytes(payloadBytes, i);
                 ImGui.SetDragDropPayload("XIVAMP_PLAYLIST", payloadBytes);
-                ImGui.TextUnformatted(entry.Label);
+                ImGui.TextUnformatted(this.selection.Count > 1 && this.IsSelected(entry)
+                    ? $"{this.selection.Count} tracks"
+                    : entry.Label);
                 ImGui.EndDragDropSource();
             }
 
@@ -763,7 +848,16 @@ public sealed class PlaylistWindow : Window
 
                 var payload = ImGui.AcceptDragDropPayload("XIVAMP_PLAYLIST");
                 if (TryReadPayloadIndex(payload, out var sourceIndex))
-                    this.controller.MovePlaylistEntry(sourceIndex, i);
+                {
+                    // Dragging any row of a multi-selection moves the whole block.
+                    var dragged = sourceIndex >= 0 && sourceIndex < playlist.Count
+                        ? playlist[sourceIndex]
+                        : null;
+                    if (dragged is not null && this.selection.Count > 1 && this.IsSelected(dragged))
+                        this.controller.MovePlaylistEntries(this.SelectionEntries(), i);
+                    else
+                        this.controller.MovePlaylistEntry(sourceIndex, i);
+                }
 
                 ImGui.EndDragDropTarget();
             }
@@ -801,25 +895,47 @@ public sealed class PlaylistWindow : Window
             open = true;
             ImGui.SetWindowFontScale(scale);
             var playlist = this.plugin.Configuration.Playlist;
+            var targets = this.SelectionEntries();
+            var targetSet = new HashSet<PlaylistEntry>(targets);
+            var suffix = targets.Count > 1 ? $" ({targets.Count})" : string.Empty;
             var anchor = this.controller.AppliedEntry() ?? this.controller.CurrentEntry();
             var anchorIndex = anchor is null ? -1 : playlist.IndexOf(anchor);
+
+            // Already-in-place checks treat the selection as one block, so a range that
+            // already sits at the top reads as disabled just like a single track does.
+            var atTop = targets.Count > 0 && playlist.Take(targets.Count).All(targetSet.Contains);
+            var atEnd = targets.Count > 0
+                && playlist.Skip(Math.Max(0, playlist.Count - targets.Count)).All(targetSet.Contains);
+            var queueable = targets.Where(target => !ReferenceEquals(target, anchor)).ToList();
             var canMoveAfterCurrent = anchorIndex >= 0
-                && !ReferenceEquals(entry, anchor)
-                && index != anchorIndex + 1;
+                && queueable.Count > 0
+                && (targets.Count > 1 || index != anchorIndex + 1);
+
             ImGui.BeginDisabled(!canMoveAfterCurrent);
-            if (ImGui.Selectable("PLAY NEXT"))
-                this.pendingMoveAfterCurrentIndex = index;
+            if (ImGui.Selectable($"PLAY NEXT{suffix}"))
+                this.QueueSelectionAction(SelectionAction.Queue, targets);
             ImGui.EndDisabled();
 
-            ImGui.BeginDisabled(index == 0);
-            if (ImGui.Selectable("MOVE TO TOP"))
-                this.pendingMoveToTopIndex = index;
+            ImGui.BeginDisabled(atTop);
+            if (ImGui.Selectable($"MOVE TO TOP{suffix}"))
+                this.QueueSelectionAction(SelectionAction.MoveToTop, targets);
             ImGui.EndDisabled();
 
-            ImGui.BeginDisabled(index == playlist.Count - 1);
-            if (ImGui.Selectable("MOVE TO END"))
-                this.pendingMoveToEndIndex = index;
+            ImGui.BeginDisabled(atEnd);
+            if (ImGui.Selectable($"MOVE TO END{suffix}"))
+                this.QueueSelectionAction(SelectionAction.MoveToEnd, targets);
             ImGui.EndDisabled();
+
+            ImGui.Separator();
+            if (ImGui.Selectable($"COPY TRACK NAME{suffix}"))
+                this.CopyTrackNames(targets);
+
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Copy to the clipboard, ready to paste into chat or a set list.");
+
+            ImGui.Separator();
+            this.DrawSelectMenu();
+            this.DrawSortMenu();
 
             ImGui.Separator();
             this.DrawTrackRenameMenu(entry, scale);
@@ -829,11 +945,22 @@ public sealed class PlaylistWindow : Window
             this.DrawTrackFileInfoMenu(index, entry);
 
             ImGui.Separator();
-            if (ImGui.Selectable("REMOVE"))
+            if (ImGui.Selectable($"REMOVE{suffix}"))
             {
-                this.pendingRemoveIndex = index;
+                this.pendingRemoveEntries.Clear();
+                this.pendingRemoveEntries.AddRange(targets);
                 this.pendingRemovePopup = true;
             }
+
+            ImGui.BeginDisabled(targets.Count == 0 || targets.Count == playlist.Count);
+            if (ImGui.Selectable($"CROP TO SELECTION{suffix}"))
+            {
+                this.pendingCropEntries.Clear();
+                this.pendingCropEntries.AddRange(targets);
+                this.pendingCropPopup = true;
+            }
+
+            ImGui.EndDisabled();
 
             ImGui.Separator();
             if (ImGui.Selectable("RESCAN ALL"))
@@ -848,6 +975,220 @@ public sealed class PlaylistWindow : Window
         ImGui.PopStyleColor(7);
         ImGui.PopStyleVar(2);
         return open;
+    }
+
+    /// <summary>Stop dragging and fall back to the docked slot under the player.</summary>
+    internal void RequestPositionReset()
+        => this.pendingPositionReset = true;
+
+    private enum SelectionAction
+    {
+        None,
+        Queue,
+        MoveToTop,
+        MoveToEnd,
+    }
+
+    /// <summary>
+    /// The tracks a selection-aware action applies to: the multi-selection when there is
+    /// one, otherwise the focused row - so every operation keeps its single-track behavior
+    /// when nothing has been multi-selected.
+    /// </summary>
+    private List<PlaylistEntry> SelectionEntries()
+    {
+        var playlist = this.plugin.Configuration.Playlist;
+        var entries = this.selection.Where(playlist.Contains).ToList();
+        if (entries.Count > 0)
+            return entries;
+
+        var index = this.plugin.Configuration.CurrentIndex;
+        return index >= 0 && index < playlist.Count
+            ? new List<PlaylistEntry> { playlist[index] }
+            : new List<PlaylistEntry>();
+    }
+
+    private bool IsSelected(PlaylistEntry entry)
+        => this.selection.Any(candidate => ReferenceEquals(candidate, entry));
+
+    /// <summary>Drop entries the playlist no longer holds (preset load, clear, remove).</summary>
+    private void PruneSelection()
+    {
+        if (this.selection.Count == 0)
+            return;
+
+        var playlist = this.plugin.Configuration.Playlist;
+        this.selection.RemoveAll(entry => !playlist.Contains(entry));
+        if (this.selection.Count == 0)
+            this.selectionAnchor = -1;
+    }
+
+    private void ClearSelection()
+    {
+        this.selection.Clear();
+        this.selectionAnchor = -1;
+    }
+
+    private void SelectSingle(int index)
+    {
+        var playlist = this.plugin.Configuration.Playlist;
+        this.selection.Clear();
+        if (index >= 0 && index < playlist.Count)
+            this.selection.Add(playlist[index]);
+
+        this.selectionAnchor = index;
+    }
+
+    /// <summary>
+    /// Ctrl-click. Appends rather than inserting in playlist order, so the selection keeps
+    /// the order the user picked - that order is what PLAY NEXT queues by.
+    /// </summary>
+    private void ToggleSelection(int index)
+    {
+        var playlist = this.plugin.Configuration.Playlist;
+        if (index < 0 || index >= playlist.Count)
+            return;
+
+        var entry = playlist[index];
+        if (this.IsSelected(entry))
+            this.selection.RemoveAll(candidate => ReferenceEquals(candidate, entry));
+        else
+            this.selection.Add(entry);
+
+        this.selectionAnchor = index;
+    }
+
+    /// <summary>Shift-click: replace the selection with the anchored range, in list order.</summary>
+    private void SelectRange(int index)
+    {
+        var playlist = this.plugin.Configuration.Playlist;
+        if (index < 0 || index >= playlist.Count)
+            return;
+
+        if (this.selectionAnchor < 0 || this.selectionAnchor >= playlist.Count)
+        {
+            this.SelectSingle(index);
+            return;
+        }
+
+        var from = Math.Min(this.selectionAnchor, index);
+        var to = Math.Max(this.selectionAnchor, index);
+        this.selection.Clear();
+        for (var i = from; i <= to; i++)
+            this.selection.Add(playlist[i]);
+    }
+
+    private void SelectAll()
+    {
+        this.selection.Clear();
+        this.selection.AddRange(this.plugin.Configuration.Playlist);
+        this.selectionAnchor = this.selection.Count > 0 ? 0 : -1;
+    }
+
+    private void QueueSelectionAction(SelectionAction action, IEnumerable<PlaylistEntry> entries)
+    {
+        this.pendingSelectionAction = action;
+        this.pendingSelectionEntries.Clear();
+        this.pendingSelectionEntries.AddRange(entries);
+    }
+
+    /// <summary>
+    /// Winamp's SEL menu. It lives in the context menu rather than on a keyboard shortcut:
+    /// the playlist window is created with NoNavFocus, so it never holds ImGui keyboard
+    /// focus and a Ctrl+A would fall through to the game's binding instead.
+    /// </summary>
+    private void DrawSelectMenu()
+    {
+        if (!ImGui.BeginMenu("SELECT"))
+            return;
+
+        var playlist = this.plugin.Configuration.Playlist;
+
+        ImGui.BeginDisabled(playlist.Count == 0 || this.selection.Count == playlist.Count);
+        if (ImGui.Selectable("ALL"))
+            this.SelectAll();
+
+        ImGui.EndDisabled();
+
+        ImGui.BeginDisabled(this.selection.Count == 0);
+        if (ImGui.Selectable("NONE"))
+            this.ClearSelection();
+
+        ImGui.EndDisabled();
+
+        ImGui.BeginDisabled(playlist.Count == 0);
+        if (ImGui.Selectable("INVERT"))
+            this.InvertSelection();
+
+        ImGui.EndDisabled();
+
+        ImGui.EndMenu();
+    }
+
+    /// <summary>
+    /// One-shot reordering, mirroring Winamp's sort menu. Sorting mutates the playlist, so
+    /// the choice is deferred out of the row loop that is drawing this menu.
+    /// </summary>
+    private void DrawSortMenu()
+    {
+        if (!ImGui.BeginMenu("SORT"))
+            return;
+
+        ImGui.BeginDisabled(this.plugin.Configuration.Playlist.Count < 2);
+
+        if (ImGui.Selectable("BY TITLE"))
+            this.QueueSort(PlaylistSortMode.Title, false);
+
+        if (ImGui.Selectable("BY DURATION"))
+            this.QueueSort(PlaylistSortMode.Duration, false);
+
+        if (ImGui.Selectable("BY BPM"))
+            this.QueueSort(PlaylistSortMode.Bpm, false);
+
+        ImGui.Separator();
+        if (ImGui.Selectable("REVERSE"))
+        {
+            this.pendingReverse = true;
+            this.pendingSortMode = null;
+        }
+
+        ImGui.EndDisabled();
+        ImGui.EndMenu();
+    }
+
+    private void QueueSort(PlaylistSortMode mode, bool descending)
+    {
+        this.pendingSortMode = mode;
+        this.pendingSortDescending = descending;
+        this.pendingReverse = false;
+    }
+
+    /// <summary>
+    /// Copy the selected track names, one per line. Names are copied as displayed, so the
+    /// hide-metadata preference decides whether tempo/key/length tags come along.
+    /// </summary>
+    private void CopyTrackNames(IReadOnlyList<PlaylistEntry> entries)
+    {
+        if (entries.Count == 0)
+            return;
+
+        ImGui.SetClipboardText(string.Join(Environment.NewLine, entries.Select(entry => entry.Label)));
+        this.controller.SetLocalStatus(entries.Count == 1
+            ? $"Copied {entries[0].Label}."
+            : $"Copied {entries.Count} track names.");
+    }
+
+    private void InvertSelection()
+    {
+        var playlist = this.plugin.Configuration.Playlist;
+        var previous = new HashSet<PlaylistEntry>(this.selection);
+        this.selection.Clear();
+        foreach (var candidate in playlist)
+        {
+            if (!previous.Contains(candidate))
+                this.selection.Add(candidate);
+        }
+
+        this.selectionAnchor = this.selection.Count > 0 ? playlist.IndexOf(this.selection[0]) : -1;
     }
 
     private void DrawTrackRenameMenu(PlaylistEntry entry, float scale)
@@ -1257,15 +1598,17 @@ public sealed class PlaylistWindow : Window
 
         this.DrawPlaylistMenuSidebar("PLAYLIST_REM_SIDEBAR", barPos, sidebarSize);
         var clickedAll = this.DrawRemMenuItem("rem_all", allPos, itemSize, "PLAYLIST_REM_ALL", "PLAYLIST_REM_ALL_PRESSED", "REM ALL", "Clear the playlist");
-        var clickedCrop = this.DrawRemMenuItem("rem_crop", cropPos, itemSize, "PLAYLIST_REM_CROP", "PLAYLIST_REM_CROP_PRESSED", "CROP", "Keep only the selected track");
-        var clickedSel = this.DrawRemMenuItem("rem_sel", selPos, itemSize, "PLAYLIST_REM_SEL", "PLAYLIST_REM_SEL_PRESSED", "REM SEL", "Remove the selected track");
+        var clickedCrop = this.DrawRemMenuItem("rem_crop", cropPos, itemSize, "PLAYLIST_REM_CROP", "PLAYLIST_REM_CROP_PRESSED", "CROP", "Keep only the selected tracks");
+        var clickedSel = this.DrawRemMenuItem("rem_sel", selPos, itemSize, "PLAYLIST_REM_SEL", "PLAYLIST_REM_SEL_PRESSED", "REM SEL", "Remove the selected tracks");
         var menuReady = ImGui.GetFrameCount() > this.remMenuOpenedFrame;
 
         if (menuReady && clickedSel)
         {
-            this.pendingRemoveIndex = this.plugin.Configuration.CurrentIndex;
             this.remMenuOpen = false;
-            if (this.pendingRemoveIndex >= 0 && this.pendingRemoveIndex < this.plugin.Configuration.Playlist.Count)
+            var targets = this.SelectionEntries();
+            this.pendingRemoveEntries.Clear();
+            this.pendingRemoveEntries.AddRange(targets);
+            if (targets.Count > 0)
                 ImGui.OpenPopup("remove_track");
             else
                 this.controller.SetStatus("Select a playlist entry first.");
@@ -1274,8 +1617,10 @@ public sealed class PlaylistWindow : Window
         if (menuReady && clickedCrop)
         {
             this.remMenuOpen = false;
-            var index = this.plugin.Configuration.CurrentIndex;
-            if (index >= 0 && index < this.plugin.Configuration.Playlist.Count)
+            var targets = this.SelectionEntries();
+            this.pendingCropEntries.Clear();
+            this.pendingCropEntries.AddRange(targets);
+            if (targets.Count > 0)
                 ImGui.OpenPopup("crop_playlist");
             else
                 this.controller.SetStatus("Select a playlist entry first.");
@@ -1664,6 +2009,9 @@ public sealed class PlaylistWindow : Window
             .ToList();
         this.DrawAddGroupList(contentStart + new Vector2(0, listTop - contentStart.Y), new Vector2(groupWidth, listHeight), groups, rowHeight);
 
+        // The options actually listed right now. The add button acts on exactly this, so a
+        // filtered list adds what you can see rather than the whole group behind it.
+        var filteredOptions = new List<string>();
         if (string.IsNullOrWhiteSpace(this.addGroup)
             || !this.controller.Groups.TryGetValue(this.addGroup, out var optionGroup)
             || !optionGroup.IsSingleSelection)
@@ -1673,10 +2021,11 @@ public sealed class PlaylistWindow : Window
         }
         else
         {
+            filteredOptions = optionGroup.Options.Where(this.MatchesAddFilter).ToList();
             this.DrawAddOptionsList(
                 new Vector2(rightX, listTop),
                 new Vector2(trackWidth, listHeight),
-                optionGroup.Options.Where(this.MatchesAddFilter).ToList(),
+                filteredOptions,
                 rowHeight);
         }
 
@@ -1689,9 +2038,34 @@ public sealed class PlaylistWindow : Window
             this.SelectDefaultAddGroup(preserveCurrent: true);
         }
 
+        // With a filter active the button adds the visible matches instead of the whole
+        // group, and says so - filtering to a handful and silently adding two hundred is
+        // the opposite of what the list is showing.
+        // Keyed on the filter being active, not on it matching anything: a filter that
+        // matches nothing must not quietly fall back to adding the whole group behind it.
+        var addFiltered = !string.IsNullOrWhiteSpace(this.addFilter);
         SkinnedPanel.SameRow(gap);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##add_group", "ADD GROUP", new Vector2(96, 15)))
-            this.controller.AddPlaylistGroup(this.addGroup);
+        ImGui.BeginDisabled(addFiltered && filteredOptions.Count == 0);
+        if (SkinnedPanel.Button(
+                this.plugin.CurrentSkin,
+                "##add_group",
+                addFiltered ? "ADD FILTERED" : "ADD GROUP",
+                new Vector2(96, 15)))
+        {
+            if (addFiltered)
+                this.controller.AddPlaylistEntries(this.addGroup, filteredOptions);
+            else
+                this.controller.AddPlaylistGroup(this.addGroup);
+        }
+
+        ImGui.EndDisabled();
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(addFiltered
+                ? $"Add the {filteredOptions.Count} listed tracks to the playlist"
+                : "Add every track in this group to the playlist");
+        }
 
         SkinnedPanel.SameRow(gap);
         if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##add_checked", "ADD CHECKED", new Vector2(112, 15)))
@@ -1999,26 +2373,30 @@ public sealed class PlaylistWindow : Window
             return;
 
         this.CenterCompactPopupContent(58);
-        var entry = this.pendingRemoveIndex >= 0 && this.pendingRemoveIndex < this.plugin.Configuration.Playlist.Count
-            ? this.plugin.Configuration.Playlist[this.pendingRemoveIndex]
-            : null;
-        SkinnedPanel.Title(this.plugin.CurrentSkin, "Remove selected track");
-        //SkinnedPanel.TextCentered(this.plugin.CurrentSkin, "Remove selected track?");
-        if (entry is not null)
-            SkinnedPanel.TextCentered(this.plugin.CurrentSkin, entry.Label);
+        var entries = this.pendingRemoveEntries;
+        SkinnedPanel.Title(
+            this.plugin.CurrentSkin,
+            entries.Count > 1 ? "Remove selected tracks" : "Remove selected track");
+        if (entries.Count > 0)
+        {
+            SkinnedPanel.TextCentered(
+                this.plugin.CurrentSkin,
+                entries.Count == 1 ? entries[0].Label : $"{entries.Count} tracks");
+        }
 
         this.ConfirmButtonRow(80 + 5 + 80);
         if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_remove", "REMOVE", new Vector2(80, 15)))
         {
-            this.controller.RemovePlaylistEntry(this.pendingRemoveIndex);
-            this.pendingRemoveIndex = -1;
+            this.controller.RemovePlaylistEntries(entries.ToList());
+            this.pendingRemoveEntries.Clear();
+            this.ClearSelection();
             ImGui.CloseCurrentPopup();
         }
 
         ImGui.SameLine(0, 5);
         if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_remove", "CANCEL", new Vector2(80, 15)))
         {
-            this.pendingRemoveIndex = -1;
+            this.pendingRemoveEntries.Clear();
             ImGui.CloseCurrentPopup();
         }
 
@@ -2031,24 +2409,32 @@ public sealed class PlaylistWindow : Window
             return;
 
         this.CenterCompactPopupContent(58);
-        var index = this.plugin.Configuration.CurrentIndex;
-        var entry = index >= 0 && index < this.plugin.Configuration.Playlist.Count
-            ? this.plugin.Configuration.Playlist[index]
-            : null;
-        SkinnedPanel.Title(this.plugin.CurrentSkin, "Remove all except this");
-        if (entry is not null)
-            SkinnedPanel.TextCentered(this.plugin.CurrentSkin, entry.Label);
+        var keep = this.pendingCropEntries;
+        SkinnedPanel.Title(
+            this.plugin.CurrentSkin,
+            keep.Count > 1 ? "Remove all except selection" : "Remove all except this");
+        if (keep.Count > 0)
+        {
+            SkinnedPanel.TextCentered(
+                this.plugin.CurrentSkin,
+                keep.Count == 1 ? keep[0].Label : $"{keep.Count} tracks");
+        }
 
         this.ConfirmButtonRow(80 + 5 + 80);
         if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_crop", "CROP", new Vector2(80, 15)))
         {
-            this.controller.CropToEntry(index);
+            this.controller.CropToEntries(keep.ToList());
+            this.pendingCropEntries.Clear();
+            this.ClearSelection();
             ImGui.CloseCurrentPopup();
         }
 
         ImGui.SameLine(0, 5);
         if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_crop", "CANCEL", new Vector2(80, 15)))
+        {
+            this.pendingCropEntries.Clear();
             ImGui.CloseCurrentPopup();
+        }
 
         SkinnedPanel.EndPopup(this.plugin.CurrentSkin);
     }

@@ -248,7 +248,7 @@ public sealed class PenumbraService : IDisposable
                 : this.ApplyPersistent(objectIndex, modDirectory, optionSelections);
 
             if (!IsSuccess(code))
-                return Result.Fail($"Penumbra rejected the option change: {code}");
+                return Result.Fail(DescribeFailure(code, modDirectory));
 
             if (redraw)
                 return this.RedrawPlayer(objectIndex);
@@ -259,6 +259,41 @@ public sealed class PenumbraService : IDisposable
         {
             this.log.Error(ex, "Could not apply {Label} from {ModDirectory}.", label, modDirectory);
             return Result.Fail($"Could not apply {label}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Whether the mod resolves in the collection assigned to this object, without changing
+    /// anything. Asking Penumbra for the mod's current settings is the same lookup an apply
+    /// performs, so this reports the exact condition that would make playback fail.
+    /// </summary>
+    public Result CheckModAvailable(int objectIndex, string modDirectory)
+    {
+        if (!this.IsAvailable || this.getCollectionForObject is null || this.getCurrentModSettingsWithTemp is null)
+            return Result.Fail("Penumbra is not available.");
+
+        if (string.IsNullOrWhiteSpace(modDirectory))
+            return Result.Ok();
+
+        try
+        {
+            var (valid, _, (collectionId, _)) = this.getCollectionForObject.Invoke(objectIndex);
+            if (!valid)
+                return Result.Fail(DescribeFailure(PenumbraApiEc.CollectionMissing, modDirectory));
+
+            var (code, settings) = this.getCurrentModSettingsWithTemp.Invoke(
+                collectionId, modDirectory, string.Empty, false, false, TemporaryKey);
+            if (!IsSuccess(code))
+                return Result.Fail(DescribeFailure(code, modDirectory));
+
+            return settings is null
+                ? Result.Fail(DescribeFailure(PenumbraApiEc.ModMissing, modDirectory))
+                : Result.Ok();
+        }
+        catch (Exception ex)
+        {
+            this.log.Error(ex, "Could not check availability of {ModDirectory}.", modDirectory);
+            return Result.Fail($"Could not check mod availability: {ex.Message}");
         }
     }
 
@@ -376,6 +411,21 @@ public sealed class PenumbraService : IDisposable
         this.IsAvailable = false;
         this.log.Information("Penumbra disposed; IPC is no longer available.");
     }
+
+    /// <summary>
+    /// Turn Penumbra's error code into something a user can act on. ModMissing and
+    /// CollectionMissing almost always mean the active collection was switched to one that
+    /// does not carry the mod, which reads as nonsense as a bare enum name.
+    /// </summary>
+    private static string DescribeFailure(PenumbraApiEc code, string modDirectory)
+        => code switch
+        {
+            PenumbraApiEc.ModMissing =>
+                $"'{modDirectory}' is not in your active Penumbra collection - switch collection or pick another mod in Settings.",
+            PenumbraApiEc.CollectionMissing =>
+                "No Penumbra collection is assigned to your character.",
+            _ => $"Penumbra rejected the option change: {code}",
+        };
 
     private static bool IsSuccess(PenumbraApiEc code)
         => code is PenumbraApiEc.Success or PenumbraApiEc.NothingChanged;

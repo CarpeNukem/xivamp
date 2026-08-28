@@ -18,6 +18,11 @@ public sealed class XivAmpController
     private DateTime movementStopArmedAtUtc;
     private bool movementStopTracking;
 
+    private bool? modAvailable;
+    private DateTime lastModCheckUtc;
+
+    private static readonly TimeSpan ModCheckInterval = TimeSpan.FromSeconds(2);
+
     private const float MovementStopDistance = 0.05f;
     private static readonly TimeSpan MovementStopGracePeriod = TimeSpan.FromMilliseconds(750);
 
@@ -676,12 +681,76 @@ public sealed class XivAmpController
         // Show a stopped state (no running clock / visualizer) and don't auto-advance.
         this.plugin.Configuration.IsStopped = true;
         this.plugin.Save();
+
+        // The music is off, but the play emote is a real in-game emote and only the player
+        // moving cancels it where other clients can see. Say so rather than leaving them
+        // looping silently for everyone around them.
+        var player = this.objectTable.LocalPlayer;
+        if (player is not null && this.plugin.Emotes.IsInEmoteLoop(player.Address))
+        {
+            // Keep the caller's wording - the movement watchdog has its own reason, and
+            // replacing it with a bare "Stopped" loses why playback stopped.
+            this.UpdateStatus(
+                $"{status.TrimEnd('.')} - move to end the emote.",
+                StatusNoticeSeverity.Warning);
+        }
     }
 
     /// <summary>
     /// Keep playback synchronized with movement-sensitive performances. Position is sampled
     /// during framework updates; a short grace period after play/resume ignores redraw jitter.
     /// </summary>
+    /// <summary>
+    /// Watch whether the music mod is still reachable in the player's active collection.
+    /// Switching collection is silent otherwise - the first sign is a rejected option change
+    /// at play time, which reads as a Penumbra error rather than "you changed collection".
+    /// Reports only on transitions, so a wrong collection is stated once, not every tick.
+    /// </summary>
+    public void UpdateModAvailability()
+    {
+        if (!this.plugin.Penumbra.IsAvailable
+            || string.IsNullOrWhiteSpace(this.plugin.Configuration.SelectedModDirectory))
+        {
+            this.modAvailable = null;
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        if (now - this.lastModCheckUtc < ModCheckInterval)
+            return;
+
+        this.lastModCheckUtc = now;
+
+        // Zoning and cutscenes drop the local player; treat that as "unknown" rather than
+        // letting a loading screen masquerade as a missing mod.
+        var player = this.objectTable.LocalPlayer;
+        if (player is null)
+            return;
+
+        var available = this.plugin.Penumbra
+            .CheckModAvailable((int)player.ObjectIndex, this.plugin.Configuration.SelectedModDirectory)
+            .Success;
+
+        if (this.modAvailable == available)
+            return;
+
+        var first = this.modAvailable is null;
+        this.modAvailable = available;
+        if (!available)
+        {
+            this.UpdateStatus(
+                $"'{this.plugin.Configuration.SelectedModDirectory}' is not in your active Penumbra collection.",
+                StatusNoticeSeverity.Warning);
+        }
+        else if (!first)
+        {
+            this.UpdateStatus("Music mod is back in your active collection.", StatusNoticeSeverity.Success);
+        }
+    }
+
+    /// <summary>True when the selected music mod is known to be missing from the collection.</summary>
+    public bool ModUnavailable => this.modAvailable == false;
+
     public void UpdateMovementStop()
     {
         if (!this.plugin.Configuration.StopPlaybackOnMovement || !this.HasActivePlayback())
@@ -744,12 +813,23 @@ public sealed class XivAmpController
         this.plugin.Save();
     }
 
-    public void MovePlaylistEntryAfterCurrent(int sourceIndex)
+
+
+
+    // ---- Selection-aware playlist operations -------------------------------------------
+    //
+    // These take entries rather than indices. The playlist holds the same PlaylistEntry
+    // instances the UI hands back, so reference identity keeps an operation correct even
+    // while indices shift underneath it as items are removed and reinserted.
+
+    /// <summary>
+    /// Move <paramref name="entries"/> so they sit directly after the playing (or selected)
+    /// track, in the order they were selected rather than playlist order - queueing three
+    /// tracks should play them back in the order they were picked.
+    /// </summary>
+    public void QueuePlaylistEntriesAfterCurrent(IReadOnlyList<PlaylistEntry> entries)
     {
         var playlist = this.plugin.Configuration.Playlist;
-        if (sourceIndex < 0 || sourceIndex >= playlist.Count)
-            return;
-
         var anchor = this.AppliedEntry() ?? this.CurrentEntry();
         if (anchor is null)
         {
@@ -757,76 +837,265 @@ public sealed class XivAmpController
             return;
         }
 
-        var entry = playlist[sourceIndex];
-        if (ReferenceEquals(entry, anchor))
+        var queued = entries
+            .Where(entry => playlist.Contains(entry) && !ReferenceEquals(entry, anchor))
+            .ToList();
+        if (queued.Count == 0)
         {
             this.Status = "That is the current track.";
             return;
         }
 
-        var anchorIndex = playlist.IndexOf(anchor);
-        if (sourceIndex == anchorIndex + 1)
-        {
-            this.Status = $"{entry.Label} is already after the current track.";
-            return;
-        }
-
         var selectedEntry = this.CurrentEntry();
-        playlist.RemoveAt(sourceIndex);
-        anchorIndex = playlist.IndexOf(anchor);
-        playlist.Insert(Math.Min(anchorIndex + 1, playlist.Count), entry);
+        foreach (var entry in queued)
+            playlist.Remove(entry);
+
+        var anchorIndex = playlist.IndexOf(anchor);
+        playlist.InsertRange(Math.Min(anchorIndex + 1, playlist.Count), queued);
         this.plugin.Configuration.CurrentIndex = selectedEntry is null ? -1 : playlist.IndexOf(selectedEntry);
+
         var disabledShuffle = this.plugin.Configuration.ShuffleEnabled;
         this.plugin.Configuration.ShuffleEnabled = false;
         this.MarkActivePlaylistModified();
         this.plugin.Save();
-        this.Status = disabledShuffle
-            ? $"Shuffle off. {entry.Label} will play next."
-            : $"{entry.Label} will play next.";
+
+        var label = DescribeEntries(queued);
+        this.UpdateStatus(
+            disabledShuffle ? $"Shuffle off. {label} will play next." : $"{label} will play next.",
+            StatusNoticeSeverity.Info);
     }
 
-    public void MovePlaylistEntryToTop(int sourceIndex)
+    /// <summary>Move <paramref name="entries"/> to the top, keeping their playlist order.</summary>
+    public void MovePlaylistEntriesToTop(IReadOnlyList<PlaylistEntry> entries)
+        => this.MovePlaylistEntriesToEdge(entries, toTop: true);
+
+    /// <summary>Move <paramref name="entries"/> to the end, keeping their playlist order.</summary>
+    public void MovePlaylistEntriesToEnd(IReadOnlyList<PlaylistEntry> entries)
+        => this.MovePlaylistEntriesToEdge(entries, toTop: false);
+
+    private void MovePlaylistEntriesToEdge(IReadOnlyList<PlaylistEntry> entries, bool toTop)
     {
         var playlist = this.plugin.Configuration.Playlist;
-        if (sourceIndex < 0 || sourceIndex >= playlist.Count)
+        var selected = AsSet(entries);
+
+        // Playlist order, not selection order: "move to top" should preserve how the block
+        // already reads, otherwise a shift-selected range comes out scrambled.
+        var moving = playlist.Where(selected.Contains).ToList();
+        if (moving.Count == 0)
             return;
 
-        var entry = playlist[sourceIndex];
-        if (sourceIndex == 0)
+        var alreadyThere = toTop
+            ? playlist.Take(moving.Count).All(selected.Contains)
+            : playlist.Skip(playlist.Count - moving.Count).All(selected.Contains);
+        if (alreadyThere)
         {
-            this.Status = $"{entry.Label} is already at the top.";
+            this.Status = toTop
+                ? $"{DescribeEntries(moving)} already at the top."
+                : $"{DescribeEntries(moving)} already at the end.";
             return;
         }
 
         var selectedEntry = this.CurrentEntry();
-        playlist.RemoveAt(sourceIndex);
-        playlist.Insert(0, entry);
+        foreach (var entry in moving)
+            playlist.Remove(entry);
+
+        if (toTop)
+            playlist.InsertRange(0, moving);
+        else
+            playlist.AddRange(moving);
+
         this.plugin.Configuration.CurrentIndex = selectedEntry is null ? -1 : playlist.IndexOf(selectedEntry);
         this.MarkActivePlaylistModified();
         this.plugin.Save();
-        this.UpdateStatus($"Moved {entry.Label} to the top.", StatusNoticeSeverity.Info);
+        this.UpdateStatus(
+            $"Moved {DescribeEntries(moving)} to the {(toTop ? "top" : "end")}.",
+            StatusNoticeSeverity.Info);
     }
 
-    public void MovePlaylistEntryToEnd(int sourceIndex)
+    /// <summary>Insert <paramref name="entries"/> at <paramref name="targetIndex"/> as a block.</summary>
+    public void MovePlaylistEntries(IReadOnlyList<PlaylistEntry> entries, int targetIndex)
     {
         var playlist = this.plugin.Configuration.Playlist;
-        if (sourceIndex < 0 || sourceIndex >= playlist.Count)
+        var selected = AsSet(entries);
+        var moving = playlist.Where(selected.Contains).ToList();
+        if (moving.Count == 0 || targetIndex < 0 || targetIndex >= playlist.Count)
             return;
 
-        var entry = playlist[sourceIndex];
-        if (sourceIndex == playlist.Count - 1)
+        // Resolve the drop point to an entry before mutating, so the block lands where the
+        // user aimed rather than at a stale index.
+        var target = playlist[targetIndex];
+        if (selected.Contains(target))
+            return;
+
+        var selectedEntry = this.CurrentEntry();
+        foreach (var entry in moving)
+            playlist.Remove(entry);
+
+        var insertAt = playlist.IndexOf(target);
+        if (insertAt < 0)
+            insertAt = playlist.Count;
+
+        playlist.InsertRange(insertAt, moving);
+        this.plugin.Configuration.CurrentIndex = selectedEntry is null ? -1 : playlist.IndexOf(selectedEntry);
+        this.MarkActivePlaylistModified();
+        this.plugin.Save();
+    }
+
+    /// <summary>Remove <paramref name="entries"/>, stopping playback first if one is applied.</summary>
+    public void RemovePlaylistEntries(IReadOnlyList<PlaylistEntry> entries)
+    {
+        var playlist = this.plugin.Configuration.Playlist;
+        var selected = AsSet(entries);
+        var removing = playlist.Where(selected.Contains).ToList();
+        if (removing.Count == 0)
+            return;
+
+        var label = DescribeEntries(removing);
+        var firstIndex = playlist.FindIndex(selected.Contains);
+        if (removing.Any(this.IsAppliedEntry) && !this.ResetActiveTrack($"Stopped {label}.", false))
+            return;
+
+        var currentEntry = this.CurrentEntry();
+        var keepCurrent = currentEntry is not null && !selected.Contains(currentEntry);
+        playlist.RemoveAll(selected.Contains);
+
+        this.plugin.Configuration.CurrentIndex = keepCurrent
+            ? playlist.IndexOf(currentEntry!)
+            : Math.Min(firstIndex, playlist.Count - 1);
+
+        this.MarkActivePlaylistModified();
+        this.plugin.Save();
+        this.Status = $"Removed {label}.";
+    }
+
+    /// <summary>Keep only <paramref name="entries"/>, in playlist order.</summary>
+    public void CropToEntries(IReadOnlyList<PlaylistEntry> entries)
+    {
+        var playlist = this.plugin.Configuration.Playlist;
+        var selected = AsSet(entries);
+        var keep = playlist.Where(selected.Contains).ToList();
+        if (keep.Count == 0)
         {
-            this.Status = $"{entry.Label} is already at the end.";
+            this.Status = "Select at least one track first.";
             return;
         }
 
-        var selectedEntry = this.CurrentEntry();
-        playlist.RemoveAt(sourceIndex);
-        playlist.Add(entry);
-        this.plugin.Configuration.CurrentIndex = selectedEntry is null ? -1 : playlist.IndexOf(selectedEntry);
+        if (keep.Count == playlist.Count)
+        {
+            this.Status = "Playlist already contains only those tracks.";
+            return;
+        }
+
+        // Stop playback before dropping the applied track. If Penumbra can not restore the
+        // default option, leave the playlist untouched so the UI remains truthful.
+        if (!string.IsNullOrWhiteSpace(this.plugin.Configuration.LastAppliedOptionName)
+            && !keep.Any(this.IsAppliedEntry)
+            && !this.ResetActiveTrack("Stopped cropped track.", false))
+            return;
+
+        var currentEntry = this.CurrentEntry();
+        playlist.Clear();
+        playlist.AddRange(keep);
+        this.plugin.Configuration.CurrentIndex = currentEntry is not null && selected.Contains(currentEntry)
+            ? playlist.IndexOf(currentEntry)
+            : 0;
+
         this.MarkActivePlaylistModified();
         this.plugin.Save();
-        this.UpdateStatus($"Moved {entry.Label} to the end.", StatusNoticeSeverity.Info);
+        this.Status = $"Cropped playlist to {DescribeEntries(keep)}.";
+    }
+
+    private bool IsAppliedEntry(PlaylistEntry entry)
+        => this.IsEntryIdentity(
+            entry,
+            this.plugin.Configuration.LastAppliedOptionGroup,
+            this.plugin.Configuration.LastAppliedOptionName);
+
+    // Reference equality: PlaylistEntry does not override Equals, and two rows can hold
+    // identical option names while being distinct entries the user selected separately.
+    private static HashSet<PlaylistEntry> AsSet(IEnumerable<PlaylistEntry> entries)
+        => new(entries);
+
+    private static string DescribeEntries(IReadOnlyList<PlaylistEntry> entries)
+        => entries.Count == 1 ? entries[0].Label : $"{entries.Count} tracks";
+
+    /// <summary>
+    /// Reorder the playlist once. This is deliberately a one-shot action rather than a view
+    /// mode: manual order is the DJ's set order, so a sort hands back a normal playlist that
+    /// can then be dragged around, not a sorted view that fights every later edit.
+    /// </summary>
+    public void SortPlaylist(PlaylistSortMode mode, bool descending)
+    {
+        var playlist = this.plugin.Configuration.Playlist;
+        if (playlist.Count < 2)
+            return;
+
+        var current = this.CurrentEntry();
+
+        // Entries with no value for the chosen key sink to the bottom in both directions,
+        // so reversing does not float a block of unknowns to the top of the set.
+        var known = new List<PlaylistEntry>();
+        var unknown = new List<PlaylistEntry>();
+        foreach (var entry in playlist)
+        {
+            if (mode == PlaylistSortMode.Title || SortKey(mode, entry) > 0)
+                known.Add(entry);
+            else
+                unknown.Add(entry);
+        }
+
+        var sorted = mode switch
+        {
+            PlaylistSortMode.Title => known.OrderBy(entry => entry.Label, StringComparer.OrdinalIgnoreCase).ToList(),
+            _ => known.OrderBy(entry => SortKey(mode, entry)).ToList(),
+        };
+
+        if (descending)
+            sorted.Reverse();
+
+        sorted.AddRange(unknown);
+        playlist.Clear();
+        playlist.AddRange(sorted);
+        this.plugin.Configuration.CurrentIndex = current is null ? -1 : playlist.IndexOf(current);
+        this.MarkActivePlaylistModified();
+        this.plugin.Save();
+
+        var label = mode switch
+        {
+            PlaylistSortMode.Title => "title",
+            PlaylistSortMode.Duration => "duration",
+            _ => "BPM",
+        };
+        var skipped = unknown.Count > 0 ? $" ({unknown.Count} without {label} left at the end)" : string.Empty;
+        this.UpdateStatus($"Sorted playlist by {label}{skipped}.", StatusNoticeSeverity.Info);
+    }
+
+    public void ReversePlaylist()
+    {
+        var playlist = this.plugin.Configuration.Playlist;
+        if (playlist.Count < 2)
+            return;
+
+        var current = this.CurrentEntry();
+        playlist.Reverse();
+        this.plugin.Configuration.CurrentIndex = current is null ? -1 : playlist.IndexOf(current);
+        this.MarkActivePlaylistModified();
+        this.plugin.Save();
+        this.UpdateStatus("Reversed playlist order.", StatusNoticeSeverity.Info);
+    }
+
+    private static double SortKey(PlaylistSortMode mode, PlaylistEntry entry)
+    {
+        if (mode == PlaylistSortMode.Duration)
+            return entry.DurationSeconds;
+
+        // The mod's own option name is where the tempo lives; a user rename may have dropped
+        // it, so fall back to the original before giving up.
+        if (PlaylistFormat.TryParseEmbeddedBpm(entry.OptionName, out var bpm)
+            || PlaylistFormat.TryParseEmbeddedBpm(entry.DisplayName, out bpm))
+            return bpm;
+
+        return 0;
     }
 
     public void AddPlaylistEntry(string optionGroup, string optionName)
@@ -932,61 +1201,7 @@ public sealed class XivAmpController
             : $"Added {added} tracks from {optionGroup}.{this.ConditionalGroupSuffix(optionGroup)}";
     }
 
-    public void RemovePlaylistEntry(int index)
-    {
-        var playlist = this.plugin.Configuration.Playlist;
-        if (index < 0 || index >= playlist.Count)
-            return;
 
-        var removed = playlist[index];
-        var removedIsApplied = this.IsEntryIdentity(
-            removed,
-            this.plugin.Configuration.LastAppliedOptionGroup,
-            this.plugin.Configuration.LastAppliedOptionName);
-        if (removedIsApplied && !this.ResetActiveTrack($"Stopped {removed.Label}.", false))
-            return;
-
-        var currentEntry = this.CurrentEntry();
-        playlist.RemoveAt(index);
-        this.plugin.Configuration.CurrentIndex = currentEntry is null ? Math.Min(index, playlist.Count - 1) : playlist.IndexOf(currentEntry);
-        if (this.plugin.Configuration.CurrentIndex < 0 && playlist.Count > 0)
-            this.plugin.Configuration.CurrentIndex = Math.Min(index, playlist.Count - 1);
-
-        this.MarkActivePlaylistModified();
-        this.plugin.Save();
-        this.Status = $"Removed {removed.Label}.";
-    }
-
-    public void CropToEntry(int index)
-    {
-        var playlist = this.plugin.Configuration.Playlist;
-        if (index < 0 || index >= playlist.Count)
-            return;
-
-        if (playlist.Count == 1)
-        {
-            this.Status = "Playlist already contains only that track.";
-            return;
-        }
-
-        var keep = playlist[index];
-
-        // Stop playback before removing the applied track. If Penumbra can not restore the
-        // default option, leave the playlist untouched so the UI remains truthful.
-        if (!string.IsNullOrWhiteSpace(this.plugin.Configuration.LastAppliedOptionName)
-            && !this.IsEntryIdentity(keep, this.plugin.Configuration.LastAppliedOptionGroup, this.plugin.Configuration.LastAppliedOptionName))
-        {
-            if (!this.ResetActiveTrack("Stopped cropped track.", false))
-                return;
-        }
-
-        playlist.Clear();
-        playlist.Add(keep);
-        this.plugin.Configuration.CurrentIndex = 0;
-        this.MarkActivePlaylistModified();
-        this.plugin.Save();
-        this.Status = $"Cropped playlist to {keep.Label}.";
-    }
 
     public void ClearPlaylist()
     {
@@ -1360,8 +1575,16 @@ public sealed class XivAmpController
     /// </summary>
     public void ReleaseControl()
     {
+        // Best effort: releasing must never be abortable. If the mod has gone from the
+        // active collection there is nothing to restore, but xivAMP's temporary settings
+        // still need dropping - and the applied state still needs clearing, or every later
+        // attempt retries the same failure and republishes the same error.
         if (this.HasActivePlayback())
-            this.ResetActiveTrack("Stopped - released mod control.", true, this.plugin.Configuration.RedrawAfterApply);
+            this.ResetActiveTrack(
+                "Stopped - released mod control.",
+                true,
+                this.plugin.Configuration.RedrawAfterApply,
+                bestEffort: true);
         else
             this.ReleaseInactiveControl("Stopped - released mod control.");
 
@@ -1448,7 +1671,16 @@ public sealed class XivAmpController
         this.Status = result.Success ? successStatus : result.Error;
     }
 
-    private bool ResetActiveTrack(string successStatus, bool clearTemporaryAfterDefault, bool redraw = true)
+    /// <param name="bestEffort">
+    /// When true, a failure to restore the group's default option does not abort: the
+    /// temporary settings are cleared anyway and the applied state is always reset. Used by
+    /// release paths, where refusing to finish leaves xivAMP owning settings forever.
+    /// </param>
+    private bool ResetActiveTrack(
+        string successStatus,
+        bool clearTemporaryAfterDefault,
+        bool redraw = true,
+        bool bestEffort = false)
     {
         // Releasing/clearing playback - the emote may fire again on the next play.
         this.StopPlaybackEmotes();
@@ -1474,7 +1706,7 @@ public sealed class XivAmpController
             if (!clearTemporaryAfterDefault)
             {
                 var clear = this.plugin.Penumbra.ClearTemporaryPlayerSettings((int)player.ObjectIndex, redraw: false);
-                if (!clear.Success)
+                if (!clear.Success && !bestEffort)
                 {
                     this.Status = clear.Error;
                     return false;
@@ -1492,10 +1724,13 @@ public sealed class XivAmpController
             if (!defaultResult.Success)
             {
                 this.Status = defaultResult.Error;
-                return false;
+                if (!bestEffort)
+                    return false;
             }
-
-            appliedDefault = true;
+            else
+            {
+                appliedDefault = true;
+            }
         }
 
         if (appliedDefault && !clearTemporaryAfterDefault)
@@ -1508,11 +1743,11 @@ public sealed class XivAmpController
         var result = this.plugin.Penumbra.ClearTemporaryPlayerSettings(
             (int)player.ObjectIndex,
             redraw);
-        if (result.Success)
+        if (result.Success || bestEffort)
             this.ClearAppliedState();
 
         this.Status = result.Success ? successStatus : result.Error;
-        return result.Success;
+        return result.Success || bestEffort;
     }
 
     private string DefaultOptionForGroup(string group)
@@ -1556,20 +1791,32 @@ public sealed class XivAmpController
         }
         else
         {
-            var clear = this.plugin.Penumbra.ClearTemporaryPlayerSettings((int)player.ObjectIndex, redraw: false);
-            if (!clear.Success)
+            // Only the music groups are reset. Clearing every temporary setting here would
+            // also drop the applied VFX set, which lives under the same temporary key, and
+            // nothing would put it back - Penumbra merges per group, so selecting the off
+            // option is enough to silence the music on its own.
+            var selections = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            // A track from a different group may still be applied; park that group too, or
+            // it would keep playing underneath the off option.
+            var previousGroup = this.plugin.Configuration.LastAppliedOptionGroup;
+            if (!string.IsNullOrWhiteSpace(previousGroup)
+                && !string.Equals(previousGroup, optionGroup, StringComparison.OrdinalIgnoreCase))
             {
-                this.Status = clear.Error;
-                return false;
+                var previousDefault = this.DefaultOptionForGroup(previousGroup);
+                if (!string.IsNullOrWhiteSpace(previousDefault))
+                    selections[previousGroup] = previousDefault;
             }
 
-            result = this.plugin.Penumbra.ApplyTrack(
+            selections[optionGroup] = defaultOption;
+
+            result = this.plugin.Penumbra.ApplyOptions(
                 (int)player.ObjectIndex,
                 this.plugin.Configuration.SelectedModDirectory,
-                optionGroup,
-                defaultOption,
+                selections,
                 this.plugin.Configuration.UseTemporarySettings,
-                this.plugin.Configuration.RedrawAfterApply);
+                this.plugin.Configuration.RedrawAfterApply,
+                "off option");
         }
 
         if (!result.Success)
@@ -1600,16 +1847,19 @@ public sealed class XivAmpController
         return true;
     }
 
+    /// <summary>
+    /// Release xivAMP's claim on the playback emote so the next play can fire one again.
+    /// </summary>
+    /// <remarks>
+    /// This deliberately does not cancel the emote in-game. The only cancel a plugin can
+    /// reach (Character::SetMode) writes local state without telling the server, so every
+    /// other client keeps rendering the loop - and worse, the game then never sends its own
+    /// cancel when the player moves, because from the client's point of view there is
+    /// nothing left to cancel. Stop and pause silence the music through the Penumbra option
+    /// swap; the emote ends the way any emote ends, when the player moves.
+    /// </remarks>
     private void StopPlaybackEmotes()
-    {
-        this.emoteActive = false;
-
-        var player = this.objectTable.LocalPlayer;
-        if (player is null)
-            return;
-
-        this.plugin.Emotes.TryStopAll(player.Address, out _);
-    }
+        => this.emoteActive = false;
 
     private void ClearAppliedState()
     {

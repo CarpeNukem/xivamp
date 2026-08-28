@@ -7,11 +7,95 @@ namespace xivAMP;
 /// Shared helpers for playlist entry identity and duration parsing/formatting.
 /// Single source of truth — do not duplicate these in windows or services.
 /// </summary>
+/// <summary>How a one-shot playlist sort orders entries.</summary>
+public enum PlaylistSortMode
+{
+    Title,
+    Duration,
+    Bpm,
+}
+
 public static class PlaylistFormat
 {
+    // Playlist editors (Pickles and friends) append tempo, key and length to every option
+    // name. Matched as specific trailing tokens, never as "anything in brackets" - titles
+    // legitimately contain parentheses, e.g. "Lost In Dreams (UnKonscious 2024 Anthem)".
+    private static readonly Regex MetadataBpmRegex = new(
+        @"\s*\((?<!\d)\d{2,3}\s*BPM\)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly Regex MetadataKeyRegex = new(
+        @"\s*\[[A-G](#|b)?m?\]",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex MetadataDurationRegex = new(
+        @"\s*\(\d{1,2}:[0-5]\d(?::[0-5]\d)?\)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex CollapseWhitespaceRegex = new(
+        @"\s{2,}",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex EmbeddedBpmRegex = new(
+        @"(?<!\d)(\d{2,3})\s*BPM",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
     private static readonly Regex EmbeddedDurationRegex = new(
         @"(?<!\d)(\d{1,3}:[0-5]\d(?::[0-5]\d)?)(?!\d)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Pull a tempo out of a track name, as music mods conventionally embed it - for example
+    /// "Some Track (128 BPM) [Am]". Returns false when the name carries no tempo.
+    /// </summary>
+    public static bool TryParseEmbeddedBpm(string value, out int bpm)
+    {
+        bpm = 0;
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+
+        var match = EmbeddedBpmRegex.Match(value);
+        if (!match.Success || !int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+            return false;
+
+        // Anything outside this range is a number that happened to sit before "BPM".
+        if (parsed is < 40 or > 300)
+            return false;
+
+        bpm = parsed;
+        return true;
+    }
+
+    /// <summary>
+    /// Display preference: hide playlist-editor tempo/key/length tags in track names. This
+    /// is presentation only - the stored option name is Penumbra's identity for the track
+    /// and is never rewritten, so sorting, duration parsing and search keep working on the
+    /// full name. Mirrored from <see cref="Configuration"/> when it loads or changes.
+    /// </summary>
+    public static bool HideTrackMetadata { get; set; }
+
+    /// <summary>
+    /// Remove the tempo, key and length tags a playlist editor appended to a track name.
+    /// Returns the original when stripping would leave nothing behind.
+    /// </summary>
+    public static string StripTrackMetadata(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return value;
+
+        var stripped = MetadataDurationRegex.Replace(
+            MetadataKeyRegex.Replace(
+                MetadataBpmRegex.Replace(value, string.Empty),
+                string.Empty),
+            string.Empty);
+
+        stripped = CollapseWhitespaceRegex.Replace(stripped, " ").Trim().Trim('-').Trim();
+        return string.IsNullOrWhiteSpace(stripped) ? value : stripped;
+    }
+
+    /// <summary>The name as it should be shown, honouring <see cref="HideTrackMetadata"/>.</summary>
+    public static string PresentName(string optionName)
+        => HideTrackMetadata ? StripTrackMetadata(optionName) : optionName;
 
     public static string EntryKey(string optionGroup, string optionName)
         => $"{optionGroup}\u001F{optionName}";
