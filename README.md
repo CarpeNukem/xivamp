@@ -78,7 +78,9 @@ It does **not** have to literally be named "Off". It just needs to be:
 
 If your first option is itself a song, Stop/Pause will switch *to that song* instead of going quiet. The simplest fix is to add a silent/"None"/"Off" option and make it the first entry in the group.
 
-> On window close (and plugin unload), xivAMP releases control entirely and restores the game's normal BGM, so nothing lingers after you're done.
+> On window close (and plugin unload), xivAMP releases control entirely and restores the game's normal BGM, so no mod settings linger after you're done.
+
+> **Note on the play emote.** If your mod fires an emote on play, xivAMP does **not** cancel it for you - not on Stop, not on Pause, not on close. A plugin can only end an emote on its *own* screen; the server is never told, so everyone around you would keep seeing you perform while you saw yourself standing still. Your emote ends the way any emote ends: when you move.
 
 ---
 
@@ -117,15 +119,21 @@ Both standard and RLE-compressed BMPs are supported, as are PNG versions of the 
 - **Main player** - play / pause / stop / previous / next, eject (opens Settings), shuffle, repeat, a volume slider (controls the in-game **BGM volume**), an estimated position/seek bar, a VISCOLOR-driven **spectrum analyzer** with falling peaks, and the time display.
 - **Window-shade (minimized) modes** for both the main window and the playlist - collapse to a single title bar, Winamp-style.
 - **Playlist** - add / remove / crop, drag-and-drop reordering, a footer with its own transport controls, and per-skin colors. Save and load named **playlist presets**.
+- **Multi-select** - ctrl-click to pick tracks out, shift-click for a range, or right-click → **SELECT** for all / none / invert. Remove, crop, move to top/end and **PLAY NEXT** all act on the selection, and dragging any row of a selection moves the whole block. PLAY NEXT queues in the order you *selected* the tracks, so ctrl-clicking three in the order you want them plays them back that way.
+- **Sorting** - right-click → **SORT** by title, duration or BPM, plus reverse. It's a one-shot reorder rather than a view mode, so your set order stays yours to drag around afterwards.
+- **Copy track name** - right-click → **COPY TRACK NAME** puts the selection on the clipboard, one per line, ready to paste into chat or a set list.
 - **Add window** - a persistent, independently movable and resizable window with separate filters for groups and options, so you can keep editing the playlist without it closing.
 - **VFX sets** - build auto-saved combinations of Penumbra visual options with explicit inherit/specific/off emote behavior. Sets can be cloned, renamed, filtered, validated, or reset after confirmation.
-- **Settings** - tabbed controls for skins, playback behavior, mod sources, saved playlists, playlist-level VFX fallback, and emotes, with visible action feedback and confirmation before destructive source changes.
+- **Settings** - tabbed controls for skins, playback behavior, mod sources, saved playlists, playlist-level VFX fallback, and emotes, with visible action feedback and confirmation before destructive source changes. Also **hide BPM / key / length tags** that playlist editors append to track names (display only - the stored name is untouched, so sorting and search still see it), and **reset window positions**.
 
 ---
 
 ## Controls & commands
 
 - `/xivamp` or `/xamp` - toggle the player (and playlist).
+- `/xamp play`, `pause`, `stop`, `next`, `prev` - transport, so you can put controls on a hotbar macro instead of finding the window mid-set. These open the player first, since playback control is UI-bound.
+- `/xamp reset` - recentre the windows if one ends up off-screen.
+- `/xamp help` - list the above.
 - Title bar: options menu, **shade** (minimize), close.
 - The Winamp logo on the main window links to the //n_root discord community that authored the mod **[Discord](https://discord.gg/kxZMbP3C5B)**.
 
@@ -135,6 +143,7 @@ Both standard and RLE-compressed BMPs are supported, as are PNG versions of the 
 
 - **Playback control is UI-bound.** xivAMP only controls the BGM while its window is open; closing the window releases control and restores the game's default music. (This is by design.)
 - **Pause/Stop use option-swapping, not true transport.** There's no real per-track seek or position-hold - resuming restarts the current track, and Pause/Stop rely on the silent "off" option described above.
+- **xivAMP can't stop your emote for other people.** The game gives plugins no way to cancel an emote that the server (and therefore everyone around you) will see. Moving does it. See the note under the "off" option above.
 - **The volume slider sets the game's BGM volume**, not a separate output level.
 - **The spectrum analyzer is animated, not a real FFT** of the audio (the game doesn't expose BGM audio data to plugins). Its motion is keyed off the playing track's metadata.
 
