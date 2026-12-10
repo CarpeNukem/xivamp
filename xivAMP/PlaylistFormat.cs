@@ -15,6 +15,16 @@ public enum PlaylistSortMode
     Bpm,
 }
 
+[Flags]
+public enum TrackNameTags
+{
+    None = 0,
+    Bpm = 1,
+    Key = 2,
+    Length = 4,
+    All = Bpm | Key | Length,
+}
+
 public static class PlaylistFormat
 {
     // Playlist editors (Pickles and friends) append tempo, key and length to every option
@@ -25,7 +35,7 @@ public static class PlaylistFormat
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private static readonly Regex MetadataKeyRegex = new(
-        @"\s*\[[A-G](#|b)?m?\]",
+        @"\s*\[(?:(?:1[0-2]|[1-9])[AB](?:\s+[A-G][#b]?m?)?|[A-G][#b]?m?)\]",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly Regex MetadataDurationRegex = new(
@@ -72,30 +82,74 @@ public static class PlaylistFormat
     /// and is never rewritten, so sorting, duration parsing and search keep working on the
     /// full name. Mirrored from <see cref="Configuration"/> when it loads or changes.
     /// </summary>
-    public static bool HideTrackMetadata { get; set; }
+    public static TrackNameTags HiddenTrackNameTags { get; set; }
 
     /// <summary>
     /// Remove the tempo, key and length tags a playlist editor appended to a track name.
     /// Returns the original when stripping would leave nothing behind.
     /// </summary>
     public static string StripTrackMetadata(string value)
+        => StripTrackMetadata(value, TrackNameTags.All, normalizeUntagged: true);
+
+    private static string StripTrackMetadata(string value, TrackNameTags tags, bool normalizeUntagged)
     {
-        if (string.IsNullOrWhiteSpace(value))
+        if (tags == TrackNameTags.None || string.IsNullOrWhiteSpace(value))
             return value;
 
-        var stripped = MetadataDurationRegex.Replace(
-            MetadataKeyRegex.Replace(
-                MetadataBpmRegex.Replace(value, string.Empty),
-                string.Empty),
-            string.Empty);
+        var stripped = value;
+        if ((tags & TrackNameTags.Bpm) != 0)
+            stripped = MetadataBpmRegex.Replace(stripped, string.Empty);
+        if ((tags & TrackNameTags.Key) != 0)
+            stripped = MetadataKeyRegex.Replace(stripped, string.Empty);
+        if ((tags & TrackNameTags.Length) != 0)
+            stripped = MetadataDurationRegex.Replace(stripped, string.Empty);
+
+        if (!normalizeUntagged && stripped == value)
+            return value;
 
         stripped = CollapseWhitespaceRegex.Replace(stripped, " ").Trim().Trim('-').Trim();
         return string.IsNullOrWhiteSpace(stripped) ? value : stripped;
     }
 
-    /// <summary>The name as it should be shown, honouring <see cref="HideTrackMetadata"/>.</summary>
+    /// <summary>The name as displayed with the selected metadata tags hidden.</summary>
     public static string PresentName(string optionName)
-        => HideTrackMetadata ? StripTrackMetadata(optionName) : optionName;
+        => StripTrackMetadata(optionName, HiddenTrackNameTags, normalizeUntagged: false);
+
+    /// <summary>
+    /// Find the option a saved track now goes by after a playlist editor added or removed
+    /// its tempo/key/length tags. Both sides are compared with the tags stripped, so a
+    /// July playlist saying "Artist - Title" still finds "Artist - Title (142 BPM) (00:04:18)"
+    /// and vice versa. Only an unambiguous match counts: two options that collapse to the
+    /// same stripped name mean a guess, and a wrong track mid-set is worse than a missing one.
+    /// </summary>
+    public static bool TryMatchRenamedOption(string optionName, IEnumerable<string> options, out string match)
+    {
+        match = string.Empty;
+        if (string.IsNullOrWhiteSpace(optionName))
+            return false;
+
+        var wanted = StripTrackMetadata(optionName);
+        string? found = null;
+        foreach (var option in options)
+        {
+            if (string.IsNullOrWhiteSpace(option)
+                || !string.Equals(StripTrackMetadata(option), wanted, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (found is not null && !string.Equals(found, option, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            found = option;
+        }
+
+        if (found is null || string.Equals(found, optionName, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        match = found;
+        return true;
+    }
 
     public static string EntryKey(string optionGroup, string optionName)
         => $"{optionGroup}\u001F{optionName}";
@@ -108,8 +162,25 @@ public static class PlaylistFormat
     {
         var time = TimeSpan.FromSeconds(Math.Max(0, seconds));
         return time.TotalHours >= 1
-            ? time.ToString(@"h\:mm\:ss", CultureInfo.InvariantCulture)
+            ? FormattableString.Invariant($"{time.Days * 24 + time.Hours}:{time.Minutes:00}:{time.Seconds:00}")
             : time.ToString(@"m\:ss", CultureInfo.InvariantCulture);
+    }
+
+    internal static string FormatPlaylistSummary(int trackCount, double totalSeconds, int maxCharacters)
+    {
+        var count = trackCount.ToString(CultureInfo.InvariantCulture);
+        var label = trackCount == 1 ? "1 track" : $"{count} tracks";
+        if (totalSeconds <= 0)
+            return label;
+
+        var duration = FormatDuration(totalSeconds);
+        var countWidth = maxCharacters - duration.Length - 2;
+        if (label.Length > countWidth)
+            label = $"{count} tr";
+        if (label.Length > countWidth)
+            label = count.Length <= countWidth ? count : "";
+
+        return label + duration.PadLeft(Math.Max(duration.Length, maxCharacters - label.Length));
     }
 
     /// <summary>Parse plain seconds, m:ss, mm:ss, or h:mm:ss.</summary>

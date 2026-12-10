@@ -7,7 +7,7 @@ using xivAMP.Skin;
 
 namespace xivAMP.Windows;
 
-public sealed class PlaylistWindow : Window
+public sealed partial class PlaylistWindow : Window
 {
     private static readonly Vector2 MinSize = new(275, 232);
     private static readonly Vector2 RemovePopupSize = new(320, 110);
@@ -46,21 +46,30 @@ public sealed class PlaylistWindow : Window
     private bool pendingFileInfoPopup;
     private bool fileInfoPopupOpen;
     private Vector2? dockedPosition;
-    private Vector2 lastViewportSize;
     private bool pendingPositionReset;
     private bool draggingTitlebar;
     private Vector2 titlebarDragOffset;
-    private float scrollOffset;
-    private bool draggingScrollbar;
-    private float scrollbarDragStartY;
-    private float scrollbarDragStartOffset;
+    private sealed class ListScroll
+    {
+        public float Offset;
+        public float? Requested;
+        public bool Dragging;
+        public float StartY;
+        public float StartOffset;
+    }
+
+    private readonly ListScroll setScroll = new();
     private bool resizing;
     private Vector2 resizeStartMouse;
     private Vector2 resizeStartSize;
+    private readonly HashSet<SetFolder> collapsedFolders = new(ReferenceEqualityComparer.Instance);
+    private int folderRevision = -1;
+    private List<SetFolder>? folderSource;
+    private List<SetRow>? folderRows;
+    private SetLayout? liveLayout;
     private int lastScrolledToIndex = -1;
     private float shadeScrollOffset;
     private string playlistSearch = string.Empty;
-    private bool playlistSearchVisible;
     private bool focusPlaylistSearch;
     private readonly List<PlaylistEntry> selection = new();
     private int selectionAnchor = -1;
@@ -69,6 +78,10 @@ public sealed class PlaylistWindow : Window
     private bool pendingSortDescending;
     private bool pendingReverse;
     private readonly List<PlaylistEntry> pendingSelectionEntries = new();
+    private string? pendingClipboardText;
+    private int clipboardTrackCount;
+    private long clipboardRetryAt;
+    private long clipboardDeadline;
     private readonly List<PlaylistEntry> pendingRemoveEntries = new();
     private readonly List<PlaylistEntry> pendingCropEntries = new();
     private bool pendingCropPopup;
@@ -77,8 +90,7 @@ public sealed class PlaylistWindow : Window
     private bool pendingRemovePopup;
     private bool pendingToggleSettings;
     private bool trackContextMenuOpen;
-    private bool closePlaylistSearchAfterDraw;
-    private bool suppressSearchButtonRelease;
+    private PlaylistEntry? selectedRequest;
 
     public PlaylistWindow(Plugin plugin, XivAmpController controller)
         : base("xivAMP Playlist###xivAMPPlaylist", ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoBackground)
@@ -112,29 +124,9 @@ public sealed class PlaylistWindow : Window
             // Docked again, so the playlist simply follows the recentred player.
             this.pendingPositionReset = false;
             this.draggingTitlebar = false;
-            this.lastViewportSize = ImGui.GetMainViewport().WorkSize;
         }
 
-        // See PlayerWindow: re-clamp on a viewport resize. A docked playlist follows the
-        // player and corrects itself, so only the free position needs rescuing here.
-        var viewportSize = ImGui.GetMainViewport().WorkSize;
-        if (viewportSize != this.lastViewportSize)
-        {
-            this.lastViewportSize = viewportSize;
-            if (!this.plugin.Configuration.PlaylistDocked && this.plugin.Configuration.HasPlaylistWindowPosition)
-            {
-                var rescued = SkinHelper.ClampToScreen(
-                    new Vector2(this.plugin.Configuration.PlaylistWindowX, this.plugin.Configuration.PlaylistWindowY),
-                    screenSize);
-                this.plugin.Configuration.PlaylistWindowX = rescued.X;
-                this.plugin.Configuration.PlaylistWindowY = rescued.Y;
-                this.Position = rescued;
-                this.PositionCondition = ImGuiCond.Always;
-                return;
-            }
-        }
-
-        if (this.draggingTitlebar)
+        if (this.draggingTitlebar && ImGui.IsMousePosValid())
         {
             var target = SkinHelper.ClampToScreen(ImGui.GetIO().MousePos - this.titlebarDragOffset, screenSize);
             var snap = DockSnapDistance * SkinHelper.SkinScale(this.plugin.Configuration);
@@ -156,21 +148,14 @@ public sealed class PlaylistWindow : Window
             return;
         }
 
+        this.PositionCondition = ImGuiCond.Always;
+        this.Position = null;
         if (this.plugin.Configuration.PlaylistDocked)
-        {
-            if (this.dockedPosition is { } position)
-            {
-                this.Position = position;
-                this.PositionCondition = ImGuiCond.Always;
-            }
-        }
+            this.Position = this.dockedPosition;
         else if (this.plugin.Configuration.HasPlaylistWindowPosition)
-        {
             this.Position = SkinHelper.ClampToScreen(
                 new Vector2(this.plugin.Configuration.PlaylistWindowX, this.plugin.Configuration.PlaylistWindowY),
                 screenSize);
-            this.PositionCondition = ImGuiCond.Always;
-        }
     }
 
     public override void PostDraw()
@@ -188,22 +173,10 @@ public sealed class PlaylistWindow : Window
 
     public override void Draw()
     {
+        this.TryCopyTrackNames();
         var scale = SkinHelper.SkinScale(this.plugin.Configuration);
         var origin = ImGui.GetWindowPos();
         var baseSize = this.BaseSize();
-        this.UpdateDocking(scale);
-        var searchButtonPos = origin + new Vector2(72, baseSize.Y - 30) * scale;
-        var searchButtonSize = new Vector2(22, 18) * scale;
-        var searchClosePressed = this.playlistSearchVisible
-            && ImGui.IsMouseClicked(ImGuiMouseButton.Left)
-            && IsInRect(ImGui.GetIO().MousePos, searchButtonPos, searchButtonPos + searchButtonSize);
-        if (searchClosePressed)
-        {
-            this.suppressSearchButtonRelease = true;
-            this.ClosePlaylistSearch();
-        }
-        var searchCloseConsumed = this.suppressSearchButtonRelease;
-
         // Keep any drawing/handler exception from escaping Draw and unbalancing ImGui.
         try
         {
@@ -220,31 +193,12 @@ public sealed class PlaylistWindow : Window
 
             var listOrigin = origin + new Vector2(12, 23) * scale;
             var listSize = this.ListSize(baseSize) * scale;
-            var playlistInteractive = !this.playlistSearchVisible
-                && !this.trackContextMenuOpen
-                && !this.remMenuOpen
-                && !this.miscMenuOpen
-                && !this.listMenuOpen
-                && !this.fileInfoPopupOpen;
-            this.DrawRows(listOrigin, listSize, scale, playlistInteractive);
-            this.DrawScrollbar(listOrigin, listSize, scale, this.plugin.Configuration.Playlist.Count, playlistInteractive);
-            if (this.playlistSearchVisible)
-                this.DrawPlaylistSearch(listOrigin, listSize, scale);
-
-            this.DrawBottomButtons(origin, baseSize, scale, searchCloseConsumed);
-            if (this.suppressSearchButtonRelease && !ImGui.IsMouseDown(ImGuiMouseButton.Left))
-                this.suppressSearchButtonRelease = false;
+            this.DrawWorkspace(listOrigin, listSize, scale);
+            this.DrawBottomButtons(origin, baseSize, scale);
             this.DrawRemMenu(scale);
             this.DrawMiscMenu(scale);
             this.DrawListMenu(scale);
             this.DrawPlaylistInfo(origin, baseSize, scale);
-            if (this.closePlaylistSearchAfterDraw)
-            {
-                this.closePlaylistSearchAfterDraw = false;
-                if (this.playlistSearchVisible)
-                    this.ClosePlaylistSearch();
-            }
-
             this.DrawTitleBarButtons(origin, baseSize, scale);
 
             this.ProcessPendingTrackActions();
@@ -252,7 +206,7 @@ public sealed class PlaylistWindow : Window
             this.DrawRemovePopup();
             this.DrawCropPopup();
             this.DrawMiscPopup();
-            this.DrawFileInfoPopup(scale);
+            this.DrawFileInfoPopup();
         }
         catch (Exception ex)
         {
@@ -269,7 +223,7 @@ public sealed class PlaylistWindow : Window
         var barHeight = (this.plugin.Configuration.PlaylistWindowShade ? ShadeHeight : 20f) * scale;
         var dragWidth = MathF.Max(0, (baseSize.X - 25) * scale); // leave the collapse/close buttons clickable
         var mouse = ImGui.GetIO().MousePos;
-        var hovered = mouse.X >= origin.X && mouse.X <= origin.X + dragWidth
+        var hovered = ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows) && mouse.X >= origin.X && mouse.X <= origin.X + dragWidth
             && mouse.Y >= origin.Y && mouse.Y <= origin.Y + barHeight;
 
         if (hovered && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
@@ -337,7 +291,7 @@ public sealed class PlaylistWindow : Window
 
         // Running track label (with playlist position), in the "now playing" colour.
         var entry = this.controller.AppliedEntry() ?? this.controller.CurrentEntry();
-        var index = this.plugin.Configuration.CurrentIndex;
+        var index = entry is null ? -1 : this.plugin.Configuration.Playlist.IndexOf(entry);
         var label = entry is null
             ? "xivAMP playlist"
             : (index >= 0 ? $"{index + 1}. {entry.Label}" : entry.Label);
@@ -414,8 +368,7 @@ public sealed class PlaylistWindow : Window
         var appliedEntry = this.controller.AppliedEntry() ?? this.controller.CurrentEntry();
         var duration = appliedEntry?.DurationSeconds ?? 0;
 
-        var elapsed = this.plugin.Configuration.EstimatedSeekOffsetSeconds
-            + (DateTime.UtcNow - this.plugin.Configuration.LastAppliedAtUtc).TotalSeconds;
+        var elapsed = (DateTime.UtcNow - this.plugin.Configuration.LastAppliedAtUtc).TotalSeconds;
         if (duration > 0)
             elapsed = Math.Min(elapsed, duration);
 
@@ -425,198 +378,6 @@ public sealed class PlaylistWindow : Window
 
     public void DockTo(Vector2 position)
         => this.dockedPosition = position;
-
-    private void OpenPlaylistSearch()
-    {
-        this.closePlaylistSearchAfterDraw = false;
-        this.playlistSearchVisible = true;
-        this.focusPlaylistSearch = true;
-    }
-
-    private void ClosePlaylistSearch()
-    {
-        this.closePlaylistSearchAfterDraw = false;
-        this.playlistSearch = string.Empty;
-        this.playlistSearchVisible = false;
-        this.focusPlaylistSearch = false;
-    }
-
-    private void DrawPlaylistSearch(Vector2 origin, Vector2 size, float scale)
-    {
-        var colors = this.plugin.CurrentSkin.PlaylistColors;
-        var barHeight = 22 * scale;
-        var spacing = 2 * scale;
-        var rowHeight = PlaylistRowHeight(scale);
-        var matches = this.SearchPlaylistIndices();
-        var availableRows = Math.Max(1, (int)((size.Y - barHeight - spacing) / rowHeight));
-        var resultRows = string.IsNullOrWhiteSpace(this.playlistSearch)
-            ? 1
-            : Math.Min(matches.Count == 0 ? 1 : matches.Count, Math.Min(7, availableRows));
-        var resultHeight = resultRows * rowHeight;
-        var panelSize = new Vector2(size.X, barHeight + spacing + resultHeight);
-        var opaqueBackground = colors.Background;
-        opaqueBackground.W = 1;
-
-        ImGui.SetNextWindowPos(origin, ImGuiCond.Always);
-        ImGui.SetNextWindowSize(panelSize, ImGuiCond.Always);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(3, 1) * scale);
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(3, 0) * scale);
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(3, 1) * scale);
-        ImGui.PushStyleVar(ImGuiStyleVar.FrameBorderSize, 1);
-        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 0);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 1);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 0);
-        ImGui.PushStyleColor(ImGuiCol.WindowBg, opaqueBackground);
-        ImGui.PushStyleColor(ImGuiCol.Text, colors.Text);
-        ImGui.PushStyleColor(ImGuiCol.FrameBg, colors.Background);
-        ImGui.PushStyleColor(ImGuiCol.FrameBgHovered, colors.SelectedBackground);
-        ImGui.PushStyleColor(ImGuiCol.FrameBgActive, colors.Background);
-        ImGui.PushStyleColor(ImGuiCol.Border, colors.SelectedBackground);
-        ImGui.PushStyleColor(ImGuiCol.Button, colors.Background);
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, colors.SelectedBackground);
-        ImGui.PushStyleColor(ImGuiCol.ButtonActive, colors.SelectedBackground);
-
-        var visible = ImGui.Begin(
-            "##xivamp_playlist_search",
-            ImGuiWindowFlags.NoTitleBar
-            | ImGuiWindowFlags.NoResize
-            | ImGuiWindowFlags.NoMove
-            | ImGuiWindowFlags.NoScrollbar
-            | ImGuiWindowFlags.NoScrollWithMouse
-            | ImGuiWindowFlags.NoSavedSettings
-            | ImGuiWindowFlags.NoCollapse
-            | ImGuiWindowFlags.NoNavFocus);
-        var searchHovered = ImGui.IsWindowHovered(ImGuiHoveredFlags.RootAndChildWindows);
-
-        if (visible)
-        {
-            ImGui.SetWindowFontScale(scale);
-            if (this.focusPlaylistSearch)
-            {
-                ImGui.SetKeyboardFocusHere();
-                this.focusPlaylistSearch = false;
-            }
-
-            var closeWidth = 18 * scale;
-            var inputWidth = MathF.Max(40 * scale, ImGui.GetContentRegionAvail().X - closeWidth - 3 * scale);
-            ImGui.SetNextItemWidth(inputWidth);
-            ImGui.InputTextWithHint(
-                "##playlist_search_input",
-                "FIND TRACK IN PLAYLIST",
-                ref this.playlistSearch,
-                128);
-            if (this.plugin.Configuration.ShowHoverHints && ImGui.IsItemHovered())
-                ImGui.SetTooltip("Type a track name");
-
-            ImGui.SameLine(0, 3 * scale);
-            if (ImGui.Button("X##close_playlist_search", new Vector2(closeWidth, ImGui.GetFrameHeight())))
-                this.ClosePlaylistSearch();
-            if (this.plugin.Configuration.ShowHoverHints && ImGui.IsItemHovered())
-                ImGui.SetTooltip("Close search");
-
-            if (this.playlistSearchVisible)
-            {
-                var resultOrigin = origin + new Vector2(3 * scale, barHeight + spacing);
-                var resultSize = new Vector2(size.X - 6 * scale, resultHeight);
-                this.DrawPlaylistSearchResults(resultOrigin, resultSize, scale, matches);
-            }
-        }
-
-        ImGui.End();
-        ImGui.PopStyleColor(9);
-        ImGui.PopStyleVar(7);
-
-        if (!searchHovered
-            && (ImGui.IsMouseClicked(ImGuiMouseButton.Left)
-                || ImGui.IsMouseClicked(ImGuiMouseButton.Right)))
-        {
-            this.closePlaylistSearchAfterDraw = true;
-        }
-    }
-
-    private List<int> SearchPlaylistIndices()
-    {
-        var search = this.playlistSearch.Trim();
-        if (search.Length == 0)
-            return [];
-
-        var playlist = this.plugin.Configuration.Playlist;
-        var indices = new List<int>();
-        for (var i = 0; i < playlist.Count; i++)
-        {
-            var entry = playlist[i];
-            if (entry.Label.Contains(search, StringComparison.OrdinalIgnoreCase)
-                || entry.OptionName.Contains(search, StringComparison.OrdinalIgnoreCase)
-                || entry.OptionGroup.Contains(search, StringComparison.OrdinalIgnoreCase)
-                || (i + 1).ToString().Equals(search, StringComparison.OrdinalIgnoreCase))
-            {
-                indices.Add(i);
-            }
-        }
-
-        return indices;
-    }
-
-    private void DrawPlaylistSearchResults(Vector2 origin, Vector2 size, float scale, IReadOnlyList<int> matches)
-    {
-        var colors = this.plugin.CurrentSkin.PlaylistColors;
-        var playlist = this.plugin.Configuration.Playlist;
-        var rowHeight = PlaylistRowHeight(scale);
-
-        ImGui.SetCursorScreenPos(origin);
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, Vector2.Zero);
-
-        if (string.IsNullOrWhiteSpace(this.playlistSearch))
-        {
-            ImGui.TextDisabled("TYPE A TRACK NAME");
-        }
-        else if (matches.Count == 0)
-        {
-            ImGui.TextDisabled("NO MATCHES");
-        }
-        else
-        {
-            var visibleCount = Math.Min(matches.Count, Math.Max(1, (int)(size.Y / rowHeight)));
-            for (var resultIndex = 0; resultIndex < visibleCount; resultIndex++)
-            {
-                var playlistIndex = matches[resultIndex];
-                var entry = playlist[playlistIndex];
-                var label = $"{playlistIndex + 1}. {entry.Label}";
-                if (this.PlaylistUsesMultipleGroups())
-                    label = $"{label} [{entry.OptionGroup}]";
-
-                ImGui.PushID(playlistIndex);
-                var rowStart = ImGui.GetCursorScreenPos();
-                var rowWidth = ImGui.GetContentRegionAvail().X;
-                ImGui.InvisibleButton("search_result", new Vector2(rowWidth, rowHeight));
-                var hovered = ImGui.IsItemHovered();
-                if (hovered)
-                {
-                    ImGui.GetWindowDrawList().AddRectFilled(
-                        rowStart,
-                        rowStart + new Vector2(rowWidth, rowHeight),
-                        ImGui.GetColorU32(colors.SelectedBackground));
-                    ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
-                }
-
-                this.DrawRowText(rowStart, rowWidth, rowHeight, label, DurationLabel(entry), false, scale);
-                var selected = ImGui.IsItemClicked();
-                if (selected)
-                {
-                    this.plugin.Configuration.CurrentIndex = playlistIndex;
-                    this.plugin.Save();
-                    this.ClosePlaylistSearch();
-                    this.lastScrolledToIndex = -1;
-                }
-
-                ImGui.PopID();
-                if (selected)
-                    break;
-            }
-        }
-
-        ImGui.PopStyleVar();
-    }
 
     private void ProcessPendingTrackActions()
     {
@@ -648,8 +409,9 @@ public sealed class PlaylistWindow : Window
 
             switch (action)
             {
-                case SelectionAction.Queue:
-                    this.controller.QueuePlaylistEntriesAfterCurrent(entries);
+                case SelectionAction.PlayNext:
+                case SelectionAction.AppendQueue:
+                    this.controller.QueuePlaylistEntries(entries, playNext: action == SelectionAction.PlayNext);
                     break;
                 case SelectionAction.MoveToTop:
                     this.controller.MovePlaylistEntriesToTop(entries);
@@ -700,15 +462,27 @@ public sealed class PlaylistWindow : Window
         }
     }
 
-    private void DrawRows(Vector2 listOrigin, Vector2 listSize, float scale, bool interactive)
+    private int DrawRows(Vector2 listOrigin, Vector2 listSize, float scale, bool interactive)
     {
         var colors = this.plugin.CurrentSkin.PlaylistColors;
         var playlist = this.plugin.Configuration.Playlist;
         this.PruneSelection();
         var rowHeight = PlaylistRowHeight(scale);
-        var totalContentHeight = playlist.Count * rowHeight;
+        var folders = this.plugin.Configuration.Folders;
+        if (this.folderRevision != this.controller.LibraryRevision || !ReferenceEquals(this.folderSource, folders))
+        {
+            this.folderRevision = this.controller.LibraryRevision;
+            this.folderSource = folders;
+            var existing = new HashSet<SetFolder>(folders, ReferenceEqualityComparer.Instance);
+            this.collapsedFolders.IntersectWith(existing);
+            this.liveLayout = folders.Count == 0 ? null : new SetLayout(playlist, folders);
+            this.folderRows = null;
+        }
+        var rows = this.folderRows ??= this.liveLayout?.Visible(this.collapsedFolders);
+        var count = rows?.Count ?? playlist.Count;
+        var totalContentHeight = count * rowHeight;
         var maxScroll = Math.Max(0, totalContentHeight - listSize.Y);
-        this.scrollOffset = Math.Clamp(this.scrollOffset, 0, maxScroll);
+        this.setScroll.Offset = Math.Clamp(this.setScroll.Offset, 0, maxScroll);
 
         // Auto-scroll to current track when it changes (e.g. shuffle, next/prev).
         var currentIndex = this.plugin.Configuration.CurrentIndex;
@@ -718,24 +492,27 @@ public sealed class PlaylistWindow : Window
             && currentIndex != this.lastScrolledToIndex)
         {
             this.lastScrolledToIndex = currentIndex;
-            var trackTop = currentIndex * rowHeight;
+            var visibleIndex = rows?.FindIndex(row => row.TrackIndex == currentIndex && !row.Header
+                || row.Header && this.collapsedFolders.Contains(row.Folder!) && currentIndex >= row.TrackIndex
+                    && currentIndex - row.TrackIndex < row.Folder!.Count) ?? currentIndex;
+            var trackTop = Math.Max(0, visibleIndex) * rowHeight;
             var trackBottom = trackTop + rowHeight;
-            if (trackTop < this.scrollOffset)
-                this.scrollOffset = trackTop;
-            else if (trackBottom > this.scrollOffset + listSize.Y)
-                this.scrollOffset = trackBottom - listSize.Y;
-            this.scrollOffset = Math.Clamp(this.scrollOffset, 0, maxScroll);
+            if (trackTop < this.setScroll.Offset)
+                this.setScroll.Offset = trackTop;
+            else if (trackBottom > this.setScroll.Offset + listSize.Y)
+                this.setScroll.Offset = trackBottom - listSize.Y;
+            this.setScroll.Offset = Math.Clamp(this.setScroll.Offset, 0, maxScroll);
         }
 
         // Handle mouse wheel scrolling when hovering the list area.
         var mouse = ImGui.GetIO().MousePos;
-        if (interactive
+        if (interactive && ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows)
             && mouse.X >= listOrigin.X && mouse.X <= listOrigin.X + listSize.X + 20 * scale
             && mouse.Y >= listOrigin.Y && mouse.Y <= listOrigin.Y + listSize.Y)
         {
             var wheel = ImGui.GetIO().MouseWheel;
             if (wheel != 0)
-                this.scrollOffset = Math.Clamp(this.scrollOffset - wheel * rowHeight * 3, 0, maxScroll);
+                this.setScroll.Offset = Math.Clamp(this.setScroll.Offset - wheel * rowHeight * 3, 0, maxScroll);
         }
 
         ImGui.SetCursorScreenPos(listOrigin);
@@ -745,28 +522,58 @@ public sealed class PlaylistWindow : Window
         ImGui.SetWindowFontScale(scale);
 
         // Skip rows above the visible area.
-        var firstVisible = Math.Max(0, (int)(this.scrollOffset / rowHeight));
-        var lastVisible = Math.Min(playlist.Count - 1, (int)((this.scrollOffset + listSize.Y) / rowHeight));
+        var firstVisible = Math.Max(0, (int)(this.setScroll.Offset / rowHeight));
+        var lastVisible = Math.Min(count - 1, (int)((this.setScroll.Offset + listSize.Y) / rowHeight));
 
         if (firstVisible > 0)
         {
-            ImGui.SetCursorPosY(firstVisible * rowHeight - this.scrollOffset);
+            ImGui.SetCursorPosY(firstVisible * rowHeight - this.setScroll.Offset);
         }
         else
         {
-            ImGui.SetCursorPosY(-this.scrollOffset);
+            ImGui.SetCursorPosY(-this.setScroll.Offset);
         }
 
         var contextMenuOpenThisFrame = false;
-        for (var i = firstVisible; i <= lastVisible && i < playlist.Count; i++)
+        for (var visual = firstVisible; visual <= lastVisible; visual++)
         {
+            var row = rows?[visual];
+            if (row is { Header: true, Folder: { } folder })
+            {
+                var origin = ImGui.GetCursorScreenPos();
+                var width = ImGui.GetContentRegionAvail().X;
+                var folded = this.collapsedFolders.Contains(folder);
+                ImGui.PushID(~visual);
+                if (interactive)
+                {
+                    if (ImGui.InvisibleButton("folder", new Vector2(width, rowHeight)))
+                    {
+                        if (!this.collapsedFolders.Remove(folder))
+                            this.collapsedFolders.Add(folder);
+                        this.folderRows = null;
+                    }
+                    if (ImGui.IsItemHovered())
+                        ImGui.SetTooltip($"{folder.Name}  {this.liveLayout!.Summary(folder)}");
+                }
+                else
+                    ImGui.Dummy(new Vector2(width, rowHeight));
+                var headerColor = Vector4.Lerp(colors.Background, colors.Text, 0.13f);
+                ImGui.GetWindowDrawList().AddRectFilled(origin, origin + new Vector2(width, rowHeight), ImGui.GetColorU32(headerColor));
+                this.DrawRowText(origin, width, rowHeight, $"{(folded ? "[+]" : "[-]")} {folder.Name}",
+                    this.liveLayout!.Summary(folder), false, false, scale);
+                ImGui.PopID();
+                continue;
+            }
+            var i = row?.TrackIndex ?? visual;
+            if (i >= playlist.Count)
+                break;
             var entry = playlist[i];
             var selected = this.IsSelected(entry) || i == this.plugin.Configuration.CurrentIndex;
             var nowPlaying = IsEntryIdentity(entry, this.plugin.Configuration.LastAppliedOptionGroup, this.plugin.Configuration.LastAppliedOptionName);
-            var label = $"{i + 1}. {entry.Label}";
+            var label = $"{(row?.Folder is null ? "" : "    ")}{i + 1}. {entry.Label}";
             if (this.PlaylistUsesMultipleGroups())
                 label = $"{label} [{entry.OptionGroup}]";
-            var durationLabel = DurationLabel(entry);
+            var durationLabel = this.PlayedAndDuration(entry);
 
             ImGui.PushID(i);
             var rowStart = ImGui.GetCursorScreenPos();
@@ -780,6 +587,7 @@ public sealed class PlaylistWindow : Window
             var clicked = interactive && ImGui.IsItemClicked();
             var doubleClicked = interactive && hovered && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left);
             var rightClicked = interactive && ImGui.IsItemClicked(ImGuiMouseButton.Right);
+            var missing = !this.controller.IsEntryAvailable(entry);
 
             if (selected)
             {
@@ -787,7 +595,13 @@ public sealed class PlaylistWindow : Window
                 ImGui.GetWindowDrawList().AddRectFilled(rowStart, rowEnd, ImGui.GetColorU32(colors.SelectedBackground));
             }
 
-            this.DrawRowText(rowStart, rowWidth, rowHeight, label, durationLabel, nowPlaying, scale);
+            this.DrawRowText(rowStart, rowWidth, rowHeight, label, durationLabel, nowPlaying, missing, scale);
+            if (hovered && missing)
+            {
+                ImGui.SetTooltip(
+                    $"Missing from the mod: '{entry.OptionName}' is no longer an option in {entry.OptionGroup}.\n"
+                    + "Playback skips this track. Right-click for REMOVE MISSING.");
+            }
             if (clicked)
             {
                 var io = ImGui.GetIO();
@@ -868,18 +682,18 @@ public sealed class PlaylistWindow : Window
 
         this.trackContextMenuOpen = contextMenuOpenThisFrame;
 
-        if (playlist.Count == 0)
+        if (count == 0)
             ImGui.TextDisabled("Empty");
 
         ImGui.EndChild();
         ImGui.PopStyleVar();
         ImGui.PopStyleColor();
+        return count;
     }
 
-    private bool DrawTrackContextMenu(int index, PlaylistEntry entry, float scale)
+    private void PushPlaylistMenuStyle(float scale)
     {
         var colors = this.plugin.CurrentSkin.PlaylistColors;
-        var open = false;
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(6, 5) * scale);
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(4, 3) * scale);
         ImGui.PushStyleColor(ImGuiCol.PopupBg, colors.Background);
@@ -889,6 +703,18 @@ public sealed class PlaylistWindow : Window
         ImGui.PushStyleColor(ImGuiCol.HeaderActive, colors.SelectedBackground);
         ImGui.PushStyleColor(ImGuiCol.Border, colors.SelectedBackground);
         ImGui.PushStyleColor(ImGuiCol.Separator, this.plugin.CurrentSkin.GenColors.Divider);
+    }
+
+    private static void PopPlaylistMenuStyle()
+    {
+        ImGui.PopStyleColor(7);
+        ImGui.PopStyleVar(2);
+    }
+
+    private bool DrawTrackContextMenu(int index, PlaylistEntry entry, float scale)
+    {
+        var open = false;
+        this.PushPlaylistMenuStyle(scale);
 
         if (ImGui.BeginPopup("track_context"))
         {
@@ -898,22 +724,18 @@ public sealed class PlaylistWindow : Window
             var targets = this.SelectionEntries();
             var targetSet = new HashSet<PlaylistEntry>(targets);
             var suffix = targets.Count > 1 ? $" ({targets.Count})" : string.Empty;
-            var anchor = this.controller.AppliedEntry() ?? this.controller.CurrentEntry();
-            var anchorIndex = anchor is null ? -1 : playlist.IndexOf(anchor);
+            var playing = this.controller.AppliedEntry();
 
             // Already-in-place checks treat the selection as one block, so a range that
             // already sits at the top reads as disabled just like a single track does.
             var atTop = targets.Count > 0 && playlist.Take(targets.Count).All(targetSet.Contains);
             var atEnd = targets.Count > 0
                 && playlist.Skip(Math.Max(0, playlist.Count - targets.Count)).All(targetSet.Contains);
-            var queueable = targets.Where(target => !ReferenceEquals(target, anchor)).ToList();
-            var canMoveAfterCurrent = anchorIndex >= 0
-                && queueable.Count > 0
-                && (targets.Count > 1 || index != anchorIndex + 1);
-
-            ImGui.BeginDisabled(!canMoveAfterCurrent);
-            if (ImGui.Selectable($"PLAY NEXT{suffix}"))
-                this.QueueSelectionAction(SelectionAction.Queue, targets);
+            ImGui.BeginDisabled(!targets.Any(target => target != playing && this.controller.IsEntryAvailable(target)));
+            if (ImGui.Selectable($"QUEUE NEXT{suffix}"))
+                this.QueueSelectionAction(SelectionAction.PlayNext, targets);
+            if (ImGui.Selectable($"ADD TO END OF QUEUE{suffix}"))
+                this.QueueSelectionAction(SelectionAction.AppendQueue, targets);
             ImGui.EndDisabled();
 
             ImGui.BeginDisabled(atTop);
@@ -927,7 +749,7 @@ public sealed class PlaylistWindow : Window
             ImGui.EndDisabled();
 
             ImGui.Separator();
-            if (ImGui.Selectable($"COPY TRACK NAME{suffix}"))
+            if (ImGui.Selectable(targets.Count > 1 ? $"COPY TRACK NAMES{suffix}" : "COPY TRACK NAME"))
                 this.CopyTrackNames(targets);
 
             if (ImGui.IsItemHovered())
@@ -962,6 +784,25 @@ public sealed class PlaylistWindow : Window
 
             ImGui.EndDisabled();
 
+            // Tracks the mod no longer has. Goes through the same confirm popup as REMOVE,
+            // which lists the count, so a stale playlist is cleaned in two clicks.
+            var missingEntries = this.controller.MissingEntries();
+            ImGui.BeginDisabled(missingEntries.Count == 0);
+            if (ImGui.Selectable($"REMOVE MISSING ({missingEntries.Count})"))
+            {
+                this.pendingRemoveEntries.Clear();
+                this.pendingRemoveEntries.AddRange(missingEntries);
+                this.pendingRemovePopup = true;
+            }
+
+            ImGui.EndDisabled();
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            {
+                ImGui.SetTooltip(missingEntries.Count == 0
+                    ? "Every track in the playlist still exists in the mod."
+                    : "Remove the greyed-out tracks the mod no longer has.");
+            }
+
             ImGui.Separator();
             if (ImGui.Selectable("RESCAN ALL"))
                 this.pendingRescanAll = true;
@@ -972,8 +813,7 @@ public sealed class PlaylistWindow : Window
             ImGui.EndPopup();
         }
 
-        ImGui.PopStyleColor(7);
-        ImGui.PopStyleVar(2);
+        PopPlaylistMenuStyle();
         return open;
     }
 
@@ -984,7 +824,8 @@ public sealed class PlaylistWindow : Window
     private enum SelectionAction
     {
         None,
-        Queue,
+        PlayNext,
+        AppendQueue,
         MoveToTop,
         MoveToEnd,
     }
@@ -1040,7 +881,7 @@ public sealed class PlaylistWindow : Window
 
     /// <summary>
     /// Ctrl-click. Appends rather than inserting in playlist order, so the selection keeps
-    /// the order the user picked - that order is what PLAY NEXT queues by.
+    /// the order the user picked - that order is what QUEUE NEXT uses.
     /// </summary>
     private void ToggleSelection(int index)
     {
@@ -1073,8 +914,11 @@ public sealed class PlaylistWindow : Window
         var from = Math.Min(this.selectionAnchor, index);
         var to = Math.Max(this.selectionAnchor, index);
         this.selection.Clear();
-        for (var i = from; i <= to; i++)
-            this.selection.Add(playlist[i]);
+        if (this.folderRows is { } rows)
+            this.selection.AddRange(rows.Where(row => row.Track is not null && row.TrackIndex >= from && row.TrackIndex <= to).Select(row => row.Track!));
+        else
+            for (var i = from; i <= to; i++)
+                this.selection.Add(playlist[i]);
     }
 
     private void SelectAll()
@@ -1171,10 +1015,43 @@ public sealed class PlaylistWindow : Window
         if (entries.Count == 0)
             return;
 
-        ImGui.SetClipboardText(string.Join(Environment.NewLine, entries.Select(entry => entry.Label)));
-        this.controller.SetLocalStatus(entries.Count == 1
-            ? $"Copied {entries[0].Label}."
-            : $"Copied {entries.Count} track names.");
+        this.pendingClipboardText = string.Join("\r\n", entries.Select(entry => entry.Label.Replace("\0", string.Empty)));
+        this.clipboardTrackCount = entries.Count;
+        this.clipboardRetryAt = Environment.TickCount64;
+        this.clipboardDeadline = this.clipboardRetryAt + 750;
+        this.TryCopyTrackNames();
+    }
+
+    private void TryCopyTrackNames()
+    {
+        if (this.pendingClipboardText is not { } text)
+            return;
+        var now = Environment.TickCount64;
+        if (now < this.clipboardRetryAt)
+            return;
+
+        try
+        {
+            if (now >= this.clipboardDeadline)
+            {
+                this.controller.SetLocalStatus("Clipboard busy. Copy the selection again.", StatusNoticeSeverity.Warning);
+            }
+            else if (!TrackNameClipboard.TryWrite(Plugin.PluginInterface.UiBuilder.WindowHandlePtr, text))
+            {
+                this.clipboardRetryAt = now + 50;
+                return;
+            }
+            else
+            {
+                this.controller.SetLocalStatus(this.clipboardTrackCount == 1
+                    ? $"Copied {text}." : $"Copied {this.clipboardTrackCount} track names.");
+            }
+        }
+        catch (Exception ex)
+        {
+            this.controller.SetLocalStatus($"Could not copy track names: {ex.Message}", StatusNoticeSeverity.Warning);
+        }
+        this.pendingClipboardText = null;
     }
 
     private void InvertSelection()
@@ -1275,8 +1152,9 @@ public sealed class PlaylistWindow : Window
             this.pendingRescanInfoIndex = index;
     }
 
-    private void DrawFileInfoPopup(float scale)
+    private void DrawFileInfoPopup()
     {
+        var scale = SkinHelper.OtherWindowScale(this.plugin.Configuration);
         var colors = this.plugin.CurrentSkin.PlaylistColors;
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(6, 5) * scale);
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(4, 3) * scale);
@@ -1408,9 +1286,9 @@ public sealed class PlaylistWindow : Window
         this.controller.MarkActivePlaylistModified();
     }
 
-    private void DrawScrollbar(Vector2 listOrigin, Vector2 listSize, float scale, int visibleCount, bool interactive = true)
+    private void DrawScrollbar(Vector2 listOrigin, Vector2 listSize, float scale, int visibleCount, bool interactive, ListScroll scroll, float? customRowHeight = null)
     {
-        var rowHeight = PlaylistRowHeight(scale);
+        var rowHeight = customRowHeight ?? PlaylistRowHeight(scale);
         var totalContentHeight = visibleCount * rowHeight;
         if (totalContentHeight <= listSize.Y)
             return;
@@ -1422,7 +1300,7 @@ public sealed class PlaylistWindow : Window
         var handleWidth = 8 * scale;
         var handleHeight = Math.Min(18 * scale, trackHeight);
         var trackUsable = Math.Max(1, trackHeight - handleHeight);
-        var handleY = trackTop + (maxScroll > 0 ? (this.scrollOffset / maxScroll) * trackUsable : 0);
+        var handleY = trackTop + (maxScroll > 0 ? (scroll.Offset / maxScroll) * trackUsable : 0);
 
         // Handle mouse interaction.
         var mouse = ImGui.GetIO().MousePos;
@@ -1430,7 +1308,7 @@ public sealed class PlaylistWindow : Window
         var handleSize = new Vector2(handleWidth, handleHeight);
         var overHandle = mouse.X >= handleRect.X && mouse.X <= handleRect.X + handleSize.X
             && mouse.Y >= handleRect.Y && mouse.Y <= handleRect.Y + handleSize.Y;
-        var overTrack = mouse.X >= scrollbarX && mouse.X <= scrollbarX + handleWidth
+        var overTrack = ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows) && mouse.X >= scrollbarX && mouse.X <= scrollbarX + handleWidth
             && mouse.Y >= trackTop && mouse.Y <= trackTop + trackHeight;
         if (interactive && overTrack)
         {
@@ -1439,32 +1317,32 @@ public sealed class PlaylistWindow : Window
                 ImGui.SetTooltip("Scroll playlist");
         }
 
-        if (interactive && overHandle && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        if (interactive && overTrack && overHandle && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
         {
-            this.draggingScrollbar = true;
-            this.scrollbarDragStartY = mouse.Y;
-            this.scrollbarDragStartOffset = this.scrollOffset;
+            scroll.Dragging = true;
+            scroll.StartY = mouse.Y;
+            scroll.StartOffset = scroll.Offset;
         }
         else if (interactive && overTrack && !overHandle && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
         {
             // Click on track — jump to that position.
             var clickRatio = Math.Clamp((mouse.Y - trackTop - handleHeight * 0.5f) / trackUsable, 0, 1);
-            this.scrollOffset = clickRatio * maxScroll;
+            scroll.Offset = clickRatio * maxScroll;
         }
 
         if (!interactive || !ImGui.IsMouseDown(ImGuiMouseButton.Left))
-            this.draggingScrollbar = false;
+            scroll.Dragging = false;
 
-        if (interactive && this.draggingScrollbar)
+        if (interactive && scroll.Dragging)
         {
-            var delta = mouse.Y - this.scrollbarDragStartY;
+            var delta = mouse.Y - scroll.StartY;
             var scrollDelta = trackUsable > 0 ? (delta / trackUsable) * maxScroll : 0;
-            this.scrollOffset = Math.Clamp(this.scrollbarDragStartOffset + scrollDelta, 0, maxScroll);
-            handleY = trackTop + (this.scrollOffset / maxScroll) * trackUsable;
+            scroll.Offset = Math.Clamp(scroll.StartOffset + scrollDelta, 0, maxScroll);
+            handleY = trackTop + (scroll.Offset / maxScroll) * trackUsable;
         }
 
         // Draw handle.
-        var spriteName = this.draggingScrollbar ? "PLAYLIST_SCROLLBAR_HANDLE_ACTIVE" : "PLAYLIST_SCROLLBAR_HANDLE";
+        var spriteName = scroll.Dragging ? "PLAYLIST_SCROLLBAR_HANDLE_ACTIVE" : "PLAYLIST_SCROLLBAR_HANDLE";
         if (!SkinRenderer.DrawSprite(this.plugin.CurrentSkin, spriteName, new Vector2(scrollbarX, handleY), handleSize))
         {
             // Fallback: draw a simple colored rectangle.
@@ -1472,25 +1350,29 @@ public sealed class PlaylistWindow : Window
             ImGui.GetWindowDrawList().AddRectFilled(
                 new Vector2(scrollbarX, handleY),
                 new Vector2(scrollbarX + handleWidth, handleY + handleHeight),
-                ImGui.GetColorU32(this.draggingScrollbar ? colors.Current : colors.Text));
+                ImGui.GetColorU32(scroll.Dragging ? colors.Current : colors.Text));
         }
     }
 
     private static float PlaylistRowHeight(float scale)
         => MathF.Max(15 * scale, (ImGui.GetTextLineHeight() + 2) * scale);
 
-    private void DrawRowText(Vector2 rowStart, float rowWidth, float rowHeight, string label, string durationLabel, bool nowPlaying, float scale)
+    private void DrawRowText(Vector2 rowStart, float rowWidth, float rowHeight, string label, string durationLabel, bool nowPlaying, bool missing, float scale)
     {
         var colors = this.plugin.CurrentSkin.PlaylistColors;
         var drawList = ImGui.GetWindowDrawList();
         var textOffset = MathF.Max(0, (rowHeight - ImGui.GetTextLineHeight()) * 0.5f);
-        var textColor = nowPlaying
-            ? ImGui.GetColorU32(colors.Current)
-            : ImGui.GetColorU32(colors.Text);
+        var baseColor = nowPlaying ? colors.Current : colors.Text;
+
+        // A missing track is drawn in the skin's own text colour at reduced alpha, so it
+        // reads as "greyed out" under any PLEDIT palette without inventing a new colour.
+        var textColor = missing
+            ? ImGui.GetColorU32(baseColor with { W = baseColor.W * 0.4f })
+            : ImGui.GetColorU32(baseColor);
         var padding = 2 * scale;
         var durationWidth = string.IsNullOrWhiteSpace(durationLabel)
             ? 0
-            : ImGui.CalcTextSize(durationLabel).X + 6 * scale;
+            : ImGui.CalcTextSize(durationLabel).X + 12 * scale;
         var titleMax = rowStart + new Vector2(Math.Max(0, rowWidth - durationWidth), rowHeight);
 
         ImGui.PushClipRect(rowStart, titleMax, true);
@@ -1507,7 +1389,7 @@ public sealed class PlaylistWindow : Window
         ImGui.PopClipRect();
     }
 
-    private void DrawBottomButtons(Vector2 origin, Vector2 baseSize, float scale, bool searchCloseConsumed)
+    private void DrawBottomButtons(Vector2 origin, Vector2 baseSize, float scale)
     {
         // Buttons in PLEDIT bottom corners are 22x18, 12px above the window bottom
         // (graphic row at baseSize.Y - 30), spaced 29px apart starting at x=14.
@@ -1515,9 +1397,11 @@ public sealed class PlaylistWindow : Window
         if (this.BottomButton("add", origin + new Vector2(14, buttonY) * scale, new Vector2(22, 18) * scale, "Add tracks"))
             this.plugin.AddTracksWindow.IsOpen = !this.plugin.AddTracksWindow.IsOpen;
 
-        if (this.BottomButton("rem", origin + new Vector2(43, buttonY) * scale, new Vector2(22, 18) * scale, "Remove options")
-            && !this.remMenuOpen)
+        // While a flyout is open, its bottom row owns the trigger's hit area.
+        if (!this.remMenuOpen
+            && this.BottomButton("rem", origin + new Vector2(43, buttonY) * scale, new Vector2(22, 18) * scale, "Remove options"))
         {
+            this.SwitchView(PlaylistView.Set);
             this.remMenuOpen = true;
             this.miscMenuOpen = false;
             this.listMenuOpen = false;
@@ -1525,23 +1409,20 @@ public sealed class PlaylistWindow : Window
             this.remMenuPosition = origin + new Vector2(43, buttonY) * scale;
         }
 
-        var searchTooltip = this.playlistSearchVisible ? "Close track search" : "Find track in playlist";
-        var searchPos = origin + new Vector2(72, buttonY) * scale;
-        var searchSize = new Vector2(22, 18) * scale;
-        var searchClicked = this.BottomButton("sel", searchPos, searchSize, searchTooltip);
-        if (searchClicked && !searchCloseConsumed)
+        var libraryEnabled = this.IsViewVisible(PlaylistView.Library);
+        ImGui.BeginDisabled(!libraryEnabled);
+        if (this.BottomButton("sel", origin + new Vector2(72, buttonY) * scale, new Vector2(22, 18) * scale, "Search this playlist"))
         {
-            this.remMenuOpen = false;
-            this.miscMenuOpen = false;
-            this.listMenuOpen = false;
-            if (this.playlistSearchVisible)
-                this.ClosePlaylistSearch();
-            else
-                this.OpenPlaylistSearch();
+            this.setOnly = true;
+            this.OpenPanelView(PlaylistView.Library);
+            this.focusPlaylistSearch = true;
         }
+        if (!libraryEnabled && this.plugin.Configuration.ShowHoverHints && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip("Enable Library in General settings to search tracks.");
+        ImGui.EndDisabled();
 
-        if (this.BottomButton("misc", origin + new Vector2(101, buttonY) * scale, new Vector2(22, 18) * scale, "Misc options")
-            && !this.miscMenuOpen)
+        if (!this.miscMenuOpen
+            && this.BottomButton("misc", origin + new Vector2(101, buttonY) * scale, new Vector2(22, 18) * scale, "Misc options"))
         {
             this.miscMenuOpen = true;
             this.remMenuOpen = false;
@@ -1550,8 +1431,8 @@ public sealed class PlaylistWindow : Window
             this.miscMenuPosition = origin + new Vector2(101, buttonY) * scale;
         }
 
-        if (this.BottomButton("list_opts", origin + new Vector2(baseSize.X - 45, buttonY) * scale, new Vector2(25, 18) * scale, "Playlist options")
-            && !this.listMenuOpen)
+        if (!this.listMenuOpen
+            && this.BottomButton("list_opts", origin + new Vector2(baseSize.X - 45, buttonY) * scale, new Vector2(25, 18) * scale, "Playlist options"))
         {
             this.listMenuOpen = true;
             this.remMenuOpen = false;
@@ -1770,7 +1651,7 @@ public sealed class PlaylistWindow : Window
         if (menuReady && clickedLoad)
         {
             this.listMenuOpen = false;
-            this.plugin.OpenPlaylistSettingsWindow();
+            this.plugin.SetEditor.BrowseSets();
         }
 
         if (ImGui.GetFrameCount() > this.listMenuOpenedFrame
@@ -1791,7 +1672,7 @@ public sealed class PlaylistWindow : Window
         string tooltip)
     {
         var mouse = ImGui.GetIO().MousePos;
-        var hovered = IsInRect(mouse, pos, pos + size);
+        var hovered = ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows) && IsInRect(mouse, pos, pos + size);
         var clicked = hovered && ImGui.IsMouseClicked(ImGuiMouseButton.Left);
         var active = hovered && ImGui.IsMouseDown(ImGuiMouseButton.Left);
         if (hovered)
@@ -1899,13 +1780,10 @@ public sealed class PlaylistWindow : Window
                 totalSeconds += entry.DurationSeconds;
         }
 
-        // Track count + total time label.
-        var totalLabel = totalSeconds > 0
-            ? $"{playlist.Count} tracks/{FormatDuration(totalSeconds)}"
-            : $"{playlist.Count} tracks";
-
-        // Top field: centered between list bottom and buttons.
-        SkinTextRenderer.DrawText(this.plugin.CurrentSkin, totalLabel, origin + new Vector2(baseSize.X - 140, baseSize.Y - 28) * scale, 90 * scale, scale);
+        // The summary field in the footer has space for 18 fixed-width glyphs.
+        // Reserve the right edge for the full duration and shorten the count label as needed.
+        var totalLabel = PlaylistFormat.FormatPlaylistSummary(playlist.Count, totalSeconds, 18);
+        SkinTextRenderer.DrawText(this.plugin.CurrentSkin, totalLabel, origin + new Vector2(baseSize.X - 144, baseSize.Y - 28) * scale, 90 * scale, scale);
 
         // Elapsed timer in bottom field (y≈218, at button row level).
         if (!this.plugin.Configuration.IsStopped
@@ -1915,10 +1793,8 @@ public sealed class PlaylistWindow : Window
             var appliedEntry = this.controller.AppliedEntry() ?? this.controller.CurrentEntry();
             var duration = appliedEntry?.DurationSeconds ?? 0;
 
-            // Keep in sync with PlayerWindow.EstimatedElapsedSeconds: include the seek
-            // offset and clamp at the current track end until the controller advances.
-            var elapsed = this.plugin.Configuration.EstimatedSeekOffsetSeconds
-                + (DateTime.UtcNow - this.plugin.Configuration.LastAppliedAtUtc).TotalSeconds;
+            // Clamp at the track end while waiting for the configured gap.
+            var elapsed = (DateTime.UtcNow - this.plugin.Configuration.LastAppliedAtUtc).TotalSeconds;
             if (duration > 0)
                 elapsed = Math.Min(elapsed, duration);
 
@@ -1955,26 +1831,27 @@ public sealed class PlaylistWindow : Window
     public void DrawAddWindowBody()
     {
         var skin = this.plugin.CurrentSkin;
+        var scale = SkinnedPanel.Scale;
         SkinnedPanel.BeginWindowBody(skin, "add_track", AddTracksWindow.MinSize, resizable: true, onResize: size =>
         {
             this.plugin.Configuration.AddPopupWidth = size.X;
             this.plugin.Configuration.AddPopupHeight = size.Y;
             this.plugin.Save();
-        });
+        }, sizeScale: SkinHelper.OtherWindowScreenScale(this.plugin.Configuration));
 
         SkinnedPanel.Title(skin, "ADD TO PLAYLIST");
         if (SkinnedPanel.WindowCloseClicked(skin))
             this.plugin.AddTracksWindow.IsOpen = false;
 
         // Drop the column headers below the title bar so they don't collide with the title.
-        var contentStart = SkinnedPanel.ContentCursorScreenPosition(this.plugin.CurrentSkin) + new Vector2(0, 16);
+        var contentStart = SkinnedPanel.ContentCursorScreenPosition(this.plugin.CurrentSkin) + new Vector2(0, 16 * scale);
         var contentWidth = SkinnedPanel.ContentWidth(this.plugin.CurrentSkin);
         var contentBottom = SkinnedPanel.ContentBottomY(this.plugin.CurrentSkin);
-        var gap = 8.0f;
-        var groupWidth = MathF.Max(145, MathF.Min(190, contentWidth * 0.36f));
-        var trackWidth = MathF.Max(220, contentWidth - groupWidth - gap);
+        var gap = 8 * scale;
+        var groupWidth = Math.Clamp(contentWidth * 0.36f, 145 * scale, 190 * scale);
+        var trackWidth = MathF.Max(220 * scale, contentWidth - groupWidth - gap);
         var rightX = contentStart.X + groupWidth + gap;
-        var rowHeight = MathF.Max(18, ImGui.GetTextLineHeight() + 3);
+        var rowHeight = MathF.Max(18 * scale, ImGui.GetTextLineHeight() + 3 * scale);
 
         if (ImGui.IsWindowAppearing())
         {
@@ -1990,7 +1867,7 @@ public sealed class PlaylistWindow : Window
         this.DrawColumnHeader(contentStart, groupWidth, "groups");
         this.DrawColumnHeader(new Vector2(rightX, contentStart.Y), trackWidth, "tracks");
 
-        var filterY = contentStart.Y + ImGui.GetTextLineHeight() + 7;
+        var filterY = contentStart.Y + ImGui.GetTextLineHeight() + 7 * scale;
         ImGui.SetCursorScreenPos(new Vector2(contentStart.X, filterY));
         ImGui.SetNextItemWidth(groupWidth);
         ImGui.InputTextWithHint("##addgroupfilter", "filter groups", ref this.addGroupFilter, 128);
@@ -1999,9 +1876,9 @@ public sealed class PlaylistWindow : Window
         ImGui.SetNextItemWidth(trackWidth);
         ImGui.InputTextWithHint("##addfilter", "filter options", ref this.addFilter, 128);
 
-        var listTop = filterY + ImGui.GetFrameHeight() + 6;
-        var buttonRowY = contentBottom - 17;
-        var listHeight = MathF.Max(60, buttonRowY - listTop - 8);
+        var listTop = filterY + ImGui.GetFrameHeight() + 6 * scale;
+        var buttonRowY = contentBottom - 17 * scale;
+        var listHeight = MathF.Max(60 * scale, buttonRowY - listTop - gap);
         var groups = this.controller.Groups.Values
             .Where(group => group.IsSingleSelection && this.MatchesGroupFilter(group.Name))
             .Select(group => group.Name)
@@ -2029,9 +1906,9 @@ public sealed class PlaylistWindow : Window
                 rowHeight);
         }
 
-        var buttonTotal = 80 + gap + 96 + gap + 112 + gap + 64;
+        var buttonTotal = (80 + 96 + 112 + 64) * scale + 3 * gap;
         ImGui.SetCursorScreenPos(new Vector2(contentStart.X + MathF.Max(0, (contentWidth - buttonTotal) * 0.5f), buttonRowY));
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##refresh_tracks", "REFRESH", new Vector2(80, 15)))
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##refresh_tracks", "REFRESH", new Vector2(80, 15) * scale))
         {
             this.controller.RefreshGroups();
             this.checkedAddOptions.Clear();
@@ -2050,7 +1927,7 @@ public sealed class PlaylistWindow : Window
                 this.plugin.CurrentSkin,
                 "##add_group",
                 addFiltered ? "ADD FILTERED" : "ADD GROUP",
-                new Vector2(96, 15)))
+                new Vector2(96, 15) * scale))
         {
             if (addFiltered)
                 this.controller.AddPlaylistEntries(this.addGroup, filteredOptions);
@@ -2068,14 +1945,14 @@ public sealed class PlaylistWindow : Window
         }
 
         SkinnedPanel.SameRow(gap);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##add_checked", "ADD CHECKED", new Vector2(112, 15)))
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##add_checked", "ADD CHECKED", new Vector2(112, 15) * scale))
         {
             this.controller.AddPlaylistEntries(this.addGroup, this.checkedAddOptions);
             this.checkedAddOptions.Clear();
         }
 
         SkinnedPanel.SameRow(gap);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##close_add", "CLOSE", new Vector2(64, 15)))
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##close_add", "CLOSE", new Vector2(64, 15) * scale))
             this.plugin.AddTracksWindow.IsOpen = false;
 
         SkinnedPanel.EndWindowBody(this.plugin.CurrentSkin);
@@ -2108,9 +1985,10 @@ public sealed class PlaylistWindow : Window
         // Prefer the GEN.bmp active-letter font (the generic-window titlebar font);
         // fall back to plain ImGui text if the skin has no GEN sheet. The header sits
         // above a clean full-width underline that separates it from the list below.
-        if (GenTextRenderer.DrawText(this.plugin.CurrentSkin, label, pos + new Vector2(1, 1), 1f, active: true))
+        var scale = SkinnedPanel.Scale;
+        if (GenTextRenderer.DrawText(this.plugin.CurrentSkin, label, pos + new Vector2(scale), scale, active: true))
         {
-            var underlineY = pos.Y + 11;
+            var underlineY = pos.Y + 11 * scale;
             drawList.AddLine(new Vector2(pos.X, underlineY), new Vector2(pos.X + width, underlineY), dividerColor);
             return;
         }
@@ -2118,17 +1996,18 @@ public sealed class PlaylistWindow : Window
         var text = label.ToUpperInvariant();
         var size = ImGui.CalcTextSize(text);
         drawList.AddText(pos, ImGui.GetColorU32(this.plugin.CurrentSkin.GenColors.WindowText), text);
-        var lineY = pos.Y + size.Y + 2;
+        var lineY = pos.Y + size.Y + 2 * scale;
         drawList.AddLine(new Vector2(pos.X, lineY), new Vector2(pos.X + width, lineY), dividerColor);
     }
 
     private void DrawAddGroupList(Vector2 listOrigin, Vector2 listSize, IReadOnlyList<string> groups, float rowHeight)
     {
         var colors = this.plugin.CurrentSkin.GenColors;
-        var scrollbarWidth = 14.0f;
+        var scale = SkinnedPanel.Scale;
+        var scrollbarWidth = 14 * scale;
         var contentHeight = groups.Count * rowHeight;
         var needsScrollbar = contentHeight > listSize.Y;
-        var childWidth = MathF.Max(20, listSize.X - (needsScrollbar ? scrollbarWidth + 2 : 0));
+        var childWidth = MathF.Max(20 * scale, listSize.X - (needsScrollbar ? scrollbarWidth + 2 * scale : 0));
         var maxScroll = Math.Max(0, contentHeight - listSize.Y);
         this.addGroupScrollOffset = Math.Clamp(this.addGroupScrollOffset, 0, maxScroll);
 
@@ -2158,7 +2037,7 @@ public sealed class PlaylistWindow : Window
 
             var textColor = selected ? colors.ButtonText : colors.ItemForeground;
             ImGui.PushClipRect(rowStart, rowStart + new Vector2(childWidth, rowHeight), true);
-            ImGui.GetWindowDrawList().AddText(rowStart + new Vector2(3, MathF.Max(0, (rowHeight - ImGui.GetTextLineHeight()) * 0.5f)), ImGui.GetColorU32(textColor), group);
+            ImGui.GetWindowDrawList().AddText(rowStart + new Vector2(3 * scale, MathF.Max(0, (rowHeight - ImGui.GetTextLineHeight()) * 0.5f)), ImGui.GetColorU32(textColor), group);
             ImGui.PopClipRect();
 
             if (ImGui.IsItemClicked())
@@ -2196,12 +2075,13 @@ public sealed class PlaylistWindow : Window
 
     private void DrawAddOptionsList(Vector2 listOrigin, Vector2 listSize, IReadOnlyList<string> options, float rowHeight)
     {
+        var scale = SkinnedPanel.Scale;
         var listHeight = listSize.Y;
         var listWidth = listSize.X;
-        var scrollbarWidth = 14.0f;
+        var scrollbarWidth = 14 * scale;
         var contentHeight = options.Count * rowHeight;
         var needsScrollbar = contentHeight > listHeight;
-        var childWidth = MathF.Max(20, listWidth - (needsScrollbar ? scrollbarWidth + 2 : 0));
+        var childWidth = MathF.Max(20 * scale, listWidth - (needsScrollbar ? scrollbarWidth + 2 * scale : 0));
         var maxScroll = Math.Max(0, contentHeight - listHeight);
         this.addScrollOffset = Math.Clamp(this.addScrollOffset, 0, maxScroll);
 
@@ -2239,10 +2119,10 @@ public sealed class PlaylistWindow : Window
                     ImGui.GetColorU32(hoverColor));
             }
 
-            ImGui.SetCursorScreenPos(rowStart + new Vector2(2, MathF.Max(0, (rowHeight - 14) * 0.5f)));
+            ImGui.SetCursorScreenPos(rowStart + new Vector2(2 * scale, MathF.Max(0, (rowHeight - 14 * scale) * 0.5f)));
             if (exists)
                 ImGui.BeginDisabled();
-            if (SkinnedPanel.ToggleButton(this.plugin.CurrentSkin, "##check", "+", selected, new Vector2(14, 14)))
+            if (SkinnedPanel.ToggleButton(this.plugin.CurrentSkin, "##check", "+", selected, new Vector2(14 * scale)))
             {
                 if (selected)
                     this.checkedAddOptions.Remove(option);
@@ -2252,11 +2132,10 @@ public sealed class PlaylistWindow : Window
             if (exists)
                 ImGui.EndDisabled();
 
-            var label = exists ? $"{option} (added)" : option;
-            var labelX = 22.0f;
-            var labelPos = rowStart + new Vector2(labelX, MathF.Max(0, (rowHeight - ImGui.GetTextLineHeight()) * 0.5f));
+            var labelX = 22 * scale;
             var labelSize = new Vector2(MathF.Max(1, childWidth - labelX), rowHeight);
-            ImGui.SetCursorScreenPos(rowStart + new Vector2(labelX, 0));
+            var labelStart = rowStart + new Vector2(labelX, 0);
+            ImGui.SetCursorScreenPos(labelStart);
             ImGui.InvisibleButton("##option", labelSize);
             if (!exists && ImGui.IsItemClicked())
             {
@@ -2264,12 +2143,18 @@ public sealed class PlaylistWindow : Window
                 this.checkedAddOptions.Remove(option);
             }
 
-            var textColor = exists
-                ? this.plugin.CurrentSkin.GenColors.Divider
-                : this.plugin.CurrentSkin.GenColors.ItemForeground;
-            ImGui.PushClipRect(rowStart, rowStart + new Vector2(childWidth, rowHeight), true);
-            ImGui.GetWindowDrawList().AddText(labelPos, ImGui.GetColorU32(textColor), label);
-            ImGui.PopClipRect();
+            if (ImGui.IsRectVisible(rowStart, rowStart + new Vector2(childWidth, rowHeight)))
+            {
+                var name = PlaylistFormat.PresentName(option);
+                var label = exists ? $"{name} (added)" : name;
+                var labelPos = labelStart + new Vector2(0, MathF.Max(0, (rowHeight - ImGui.GetTextLineHeight()) * 0.5f));
+                var textColor = exists
+                    ? this.plugin.CurrentSkin.GenColors.Divider
+                    : this.plugin.CurrentSkin.GenColors.ItemForeground;
+                ImGui.PushClipRect(rowStart, rowStart + new Vector2(childWidth, rowHeight), true);
+                ImGui.GetWindowDrawList().AddText(labelPos, ImGui.GetColorU32(textColor), label);
+                ImGui.PopClipRect();
+            }
 
             ImGui.SetCursorScreenPos(rowStart + new Vector2(0, rowHeight));
             ImGui.PopID();
@@ -2306,9 +2191,7 @@ public sealed class PlaylistWindow : Window
         ref float scrollbarDragStartOffset)
     {
         var maxScroll = Math.Max(0, contentHeight - viewHeight);
-        const float ArrowSize = 14.0f;
-        const float ThumbHeight = 28.0f;
-        var arrowSize = ArrowSize;
+        var arrowSize = size.X;
         ImGui.SetCursorScreenPos(pos);
         ImGui.InvisibleButton($"##{id}_scrollbar_capture", size);
         var upRect = new Vector2(pos.X, pos.Y);
@@ -2336,7 +2219,7 @@ public sealed class PlaylistWindow : Window
         if (maxScroll <= 0)
             return;
 
-        var handleHeight = Math.Min(ThumbHeight, trackHeight);
+        var handleHeight = Math.Min(28 * SkinnedPanel.Scale, trackHeight);
         var track = Math.Max(1, trackHeight - handleHeight);
         var handleY = trackTop + (scrollOffset / maxScroll) * track;
         var handlePos = new Vector2(pos.X, handleY);
@@ -2369,7 +2252,8 @@ public sealed class PlaylistWindow : Window
 
     private void DrawRemovePopup()
     {
-        if (!SkinnedPanel.BeginPopup(this.plugin.CurrentSkin, "remove_track", RemovePopupSize, RemovePopupSize, false, null))
+        if (!SkinnedPanel.BeginPopup(this.plugin.CurrentSkin, "remove_track", RemovePopupSize, RemovePopupSize, false, null,
+                SkinHelper.OtherWindowScale(this.plugin.Configuration)))
             return;
 
         this.CenterCompactPopupContent(58);
@@ -2385,7 +2269,7 @@ public sealed class PlaylistWindow : Window
         }
 
         this.ConfirmButtonRow(80 + 5 + 80);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_remove", "REMOVE", new Vector2(80, 15)))
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_remove", "REMOVE", new Vector2(80, 15) * SkinnedPanel.Scale))
         {
             this.controller.RemovePlaylistEntries(entries.ToList());
             this.pendingRemoveEntries.Clear();
@@ -2393,8 +2277,8 @@ public sealed class PlaylistWindow : Window
             ImGui.CloseCurrentPopup();
         }
 
-        ImGui.SameLine(0, 5);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_remove", "CANCEL", new Vector2(80, 15)))
+        ImGui.SameLine(0, 5 * SkinnedPanel.Scale);
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_remove", "CANCEL", new Vector2(80, 15) * SkinnedPanel.Scale))
         {
             this.pendingRemoveEntries.Clear();
             ImGui.CloseCurrentPopup();
@@ -2405,7 +2289,8 @@ public sealed class PlaylistWindow : Window
 
     private void DrawCropPopup()
     {
-        if (!SkinnedPanel.BeginPopup(this.plugin.CurrentSkin, "crop_playlist", ClearPopupSize, ClearPopupSize, false, null))
+        if (!SkinnedPanel.BeginPopup(this.plugin.CurrentSkin, "crop_playlist", ClearPopupSize, ClearPopupSize, false, null,
+                SkinHelper.OtherWindowScale(this.plugin.Configuration)))
             return;
 
         this.CenterCompactPopupContent(58);
@@ -2421,7 +2306,7 @@ public sealed class PlaylistWindow : Window
         }
 
         this.ConfirmButtonRow(80 + 5 + 80);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_crop", "CROP", new Vector2(80, 15)))
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_crop", "CROP", new Vector2(80, 15) * SkinnedPanel.Scale))
         {
             this.controller.CropToEntries(keep.ToList());
             this.pendingCropEntries.Clear();
@@ -2429,8 +2314,8 @@ public sealed class PlaylistWindow : Window
             ImGui.CloseCurrentPopup();
         }
 
-        ImGui.SameLine(0, 5);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_crop", "CANCEL", new Vector2(80, 15)))
+        ImGui.SameLine(0, 5 * SkinnedPanel.Scale);
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_crop", "CANCEL", new Vector2(80, 15) * SkinnedPanel.Scale))
         {
             this.pendingCropEntries.Clear();
             ImGui.CloseCurrentPopup();
@@ -2441,21 +2326,22 @@ public sealed class PlaylistWindow : Window
 
     private void DrawMiscPopup()
     {
-        if (!SkinnedPanel.BeginPopup(this.plugin.CurrentSkin, "clear_playlist", ClearPopupSize, ClearPopupSize, false, null))
+        if (!SkinnedPanel.BeginPopup(this.plugin.CurrentSkin, "clear_playlist", ClearPopupSize, ClearPopupSize, false, null,
+                SkinHelper.OtherWindowScale(this.plugin.Configuration)))
             return;
 
         this.CenterCompactPopupContent(58);
         SkinnedPanel.Title(this.plugin.CurrentSkin, "Clear active playlist");
         SkinnedPanel.TextCentered(this.plugin.CurrentSkin, "Saved playlist presets are not deleted.", true);
         this.ConfirmButtonRow(80 + 5 + 80);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_clear", "CLEAR", new Vector2(80, 15)))
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_clear", "CLEAR", new Vector2(80, 15) * SkinnedPanel.Scale))
         {
             this.controller.ClearPlaylist();
             ImGui.CloseCurrentPopup();
         }
 
-        ImGui.SameLine(0, 5);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_clear", "CANCEL", new Vector2(80, 15)))
+        ImGui.SameLine(0, 5 * SkinnedPanel.Scale);
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_clear", "CANCEL", new Vector2(80, 15) * SkinnedPanel.Scale))
             ImGui.CloseCurrentPopup();
 
         SkinnedPanel.EndPopup(this.plugin.CurrentSkin);
@@ -2523,28 +2409,13 @@ public sealed class PlaylistWindow : Window
         drawList.AddRect(origin, origin + size, ImGui.GetColorU32(new Vector4(0.72f, 0.72f, 0.82f, 1.0f)));
     }
 
-    private void UpdateDocking(float scale)
-    {
-        // The playlist is always docked directly below the player window, taking the
-        // player's current (full or shaded) height into account.
-        if (!this.plugin.Configuration.HasPlayerWindowPosition)
-            return;
-
-        // Prefer the player's actual rendered height so the playlist sits flush against its
-        // real bottom edge at any UI scale; fall back to the computed height if not drawn yet.
-        var mainHeight = this.plugin.PlayerWindow.RenderedHeight > 0
-            ? this.plugin.PlayerWindow.RenderedHeight
-            : this.plugin.PlayerWindow.CurrentSize.Y * scale;
-        this.DockTo(new Vector2(this.plugin.Configuration.PlayerWindowX, this.plugin.Configuration.PlayerWindowY + mainHeight));
-    }
-
     private void HandleResize(Vector2 origin, Vector2 baseSize, float scale)
     {
         var mouse = ImGui.GetIO().MousePos;
         var gripSize = new Vector2(18, 18) * scale;
         var gripMin = origin + baseSize * scale - gripSize;
         var gripMax = origin + baseSize * scale;
-        var hovered = mouse.X >= gripMin.X && mouse.X <= gripMax.X && mouse.Y >= gripMin.Y && mouse.Y <= gripMax.Y;
+        var hovered = ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows) && mouse.X >= gripMin.X && mouse.X <= gripMax.X && mouse.Y >= gripMin.Y && mouse.Y <= gripMax.Y;
         if (hovered || this.resizing)
             ImGui.SetMouseCursor(ImGuiMouseCursor.ResizeAll);
         if (hovered && this.plugin.Configuration.ShowHoverHints)
@@ -2608,9 +2479,9 @@ public sealed class PlaylistWindow : Window
     private void CenterCompactPopupContent(float blockHeight)
     {
         var content = SkinnedPanel.ContentCursorScreenPosition(this.plugin.CurrentSkin);
-        var bodyTop = ImGui.GetWindowPos().Y + 20;
+        var bodyTop = ImGui.GetWindowPos().Y + 20 * SkinnedPanel.Scale;
         var bodyBottom = SkinnedPanel.ContentBottomY(this.plugin.CurrentSkin);
-        var y = bodyTop + MathF.Max(0, (bodyBottom - bodyTop - blockHeight) * 0.5f);
+        var y = bodyTop + MathF.Max(0, (bodyBottom - bodyTop - blockHeight * SkinnedPanel.Scale) * 0.5f);
         ImGui.SetCursorScreenPos(new Vector2(content.X, y));
     }
 
@@ -2618,9 +2489,9 @@ public sealed class PlaylistWindow : Window
     private void ConfirmButtonRow(float buttonsWidth)
     {
         var content = SkinnedPanel.ContentCursorScreenPosition(this.plugin.CurrentSkin);
-        var y = SkinnedPanel.ContentBottomY(this.plugin.CurrentSkin) - 16;
+        var y = SkinnedPanel.ContentBottomY(this.plugin.CurrentSkin) - 16 * SkinnedPanel.Scale;
         ImGui.SetCursorScreenPos(new Vector2(content.X, y));
-        SkinnedPanel.CenterNextItem(this.plugin.CurrentSkin, buttonsWidth);
+        SkinnedPanel.CenterNextItem(this.plugin.CurrentSkin, buttonsWidth * SkinnedPanel.Scale);
     }
 
 }

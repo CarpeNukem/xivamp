@@ -5,8 +5,8 @@ namespace xivAMP.Skin;
 
 public static class SkinRenderer
 {
-    public static bool DrawSprite(WinampSkin skin, SkinSprite sprite, Vector2 position, Vector2 size)
-        => DrawSpriteInternal(skin, sprite, position, size);
+    public static bool DrawSprite(WinampSkin skin, SkinSprite sprite, Vector2 position, Vector2 size, uint tint = uint.MaxValue)
+        => DrawSpriteInternal(skin, sprite, position, size, tint);
 
     public static bool DrawSprite(WinampSkin skin, string spriteName, Vector2 position, float scale)
     {
@@ -56,7 +56,7 @@ public static class SkinRenderer
         }
     }
 
-    private static bool DrawSpriteInternal(WinampSkin skin, SkinSprite sprite, Vector2 position, Vector2 size)
+    private static bool DrawSpriteInternal(WinampSkin skin, SkinSprite sprite, Vector2 position, Vector2 size, uint tint = uint.MaxValue)
     {
         if (!skin.TryGetTexture(sprite.Sheet, out var texture))
             return false;
@@ -69,7 +69,7 @@ public static class SkinRenderer
         var ts = skin.TextureScale;
         var uv0 = new Vector2(sprite.X * ts / texture.Width, sprite.Y * ts / texture.Height);
         var uv1 = new Vector2((sprite.X + sprite.Width) * ts / texture.Width, (sprite.Y + sprite.Height) * ts / texture.Height);
-        ImGui.GetWindowDrawList().AddImage(texture.Handle, position, position + size, uv0, uv1);
+        ImGui.GetWindowDrawList().AddImage(texture.Handle, position, position + size, uv0, uv1, tint);
         return true;
     }
 

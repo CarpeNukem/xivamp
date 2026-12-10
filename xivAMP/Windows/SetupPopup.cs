@@ -13,8 +13,8 @@ namespace xivAMP.Windows;
 public sealed class SetupPopup : IDisposable
 {
     private const string SkinMuseumUrl = "https://skins.webamp.org/";
-    private const float ButtonHeight = 20;
-    private const float RowGap = 5;
+    private static float ButtonHeight => 20 * SkinnedPanel.Scale;
+    private static float RowGap => 5 * SkinnedPanel.Scale;
     internal const float SetupColumnTargetWidth = 460;
     internal const float VfxColumnTargetWidth = 460;
     private static readonly Vector2 PresetConfirmSize = new(420, 160);
@@ -111,7 +111,7 @@ public sealed class SetupPopup : IDisposable
     public void DrawVfxSets()
     {
         var cursor = ImGui.GetCursorScreenPos();
-        ImGui.SetCursorScreenPos(cursor + new Vector2(0, 7));
+        ImGui.SetCursorScreenPos(cursor + new Vector2(0, 7 * SkinnedPanel.Scale));
 
         var columnWidth = this.BeginVfxColumn();
         this.DrawVisualSetLibrary(columnWidth);
@@ -132,7 +132,7 @@ public sealed class SetupPopup : IDisposable
             return this.setupColumnWidth;
         }
 
-        var columnWidth = MathF.Min(SetupColumnTargetWidth, MathF.Max(1, ImGui.GetContentRegionAvail().X));
+        var columnWidth = MathF.Min(SetupColumnTargetWidth * SkinnedPanel.Scale, MathF.Max(1, ImGui.GetContentRegionAvail().X));
         CenterCurrentContent(columnWidth);
         return columnWidth;
     }
@@ -141,7 +141,7 @@ public sealed class SetupPopup : IDisposable
     {
         string[] labels = ["GENERAL", "PLAYBACK", "SOURCES", "PLAYLIST/VFX"];
         var availableWidth = MathF.Max(4, columnWidth - (RowGap * 3));
-        var preferredWidths = labels.Select(label => ImGui.CalcTextSize(label).X + 16).ToArray();
+        var preferredWidths = labels.Select(label => ImGui.CalcTextSize(label).X + 16 * SkinnedPanel.Scale).ToArray();
         var preferredTotal = preferredWidths.Sum();
         var extraPerTab = MathF.Max(0, availableWidth - preferredTotal) / labels.Length;
         var scale = preferredTotal > availableWidth ? availableWidth / preferredTotal : 1;
@@ -250,20 +250,20 @@ public sealed class SetupPopup : IDisposable
                     : "Dalamud chat status messages off");
         }
 
-        if (this.DrawFullWidthToggle(
-                "##hide_track_metadata",
-                "HIDE BPM / KEY / LENGTH IN TRACK NAMES",
-                this.plugin.Configuration.HideTrackMetadata,
-                columnWidth,
-                "Hide the tempo, key and length tags playlist editors add to track names.\n\nDisplay only - the track's real name is kept, so sorting and search are unaffected."))
+        var config = this.plugin.Configuration;
+        var toggleSize = new Vector2((columnWidth - 2 * RowGap) / 3, ButtonHeight);
+        this.BeginSetupColumn();
+        var hideBpm = this.DrawTrackNameTagToggle("BPM", TrackNameTags.Bpm, toggleSize);
+        SkinnedPanel.SameRow(RowGap);
+        var hideKey = this.DrawTrackNameTagToggle("KEY", TrackNameTags.Key, toggleSize);
+        SkinnedPanel.SameRow(RowGap);
+        var hideLength = this.DrawTrackNameTagToggle("LENGTH", TrackNameTags.Length, toggleSize);
+        var hiddenTags = hideBpm | hideKey | hideLength;
+        if (hiddenTags != config.HiddenTrackNameTags)
         {
-            this.plugin.Configuration.HideTrackMetadata = !this.plugin.Configuration.HideTrackMetadata;
-            PlaylistFormat.HideTrackMetadata = this.plugin.Configuration.HideTrackMetadata;
+            config.HiddenTrackNameTags = hiddenTags;
+            PlaylistFormat.HiddenTrackNameTags = hiddenTags;
             this.plugin.Save();
-            this.controller.SetLocalStatus(
-                this.plugin.Configuration.HideTrackMetadata
-                    ? "Track name tags hidden."
-                    : "Track name tags shown.");
         }
 
         var doubleSize = this.plugin.Configuration.SkinScale >= 1.5f;
@@ -280,6 +280,19 @@ public sealed class SetupPopup : IDisposable
             this.controller.SetLocalStatus(doubleSize ? "Player size restored to 1x." : "Player size changed to 2x.");
         }
 
+        var doubleOtherWindows = this.plugin.Configuration.DoubleOtherWindowSizes;
+        if (this.DrawFullWidthToggle(
+                "##double_other_window_sizes",
+                "DOUBLE ALL OTHER WINDOW SIZES",
+                doubleOtherWindows,
+                columnWidth,
+                "Double the text, controls, and frame in Settings, the editor, and other xivAMP windows."))
+        {
+            this.plugin.Configuration.DoubleOtherWindowSizes = !doubleOtherWindows;
+            this.plugin.Save();
+            this.controller.SetLocalStatus(doubleOtherWindows ? "Other window sizes restored to 1x." : "Other window sizes changed to 2x.");
+        }
+
         // Same column setup the toggles above use, so the row lines up with them.
         this.BeginSetupColumn();
         if (SkinnedPanel.Button(
@@ -293,6 +306,50 @@ public sealed class SetupPopup : IDisposable
 
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Recentre the player and re-dock the playlist.\n\nAlso available as /xivamp reset.");
+
+        this.BeginSetupColumn();
+        var library = this.DrawPlaylistTabToggle("LIBRARY", config.ShowPlaylistLibrary, toggleSize);
+        SkinnedPanel.SameRow(RowGap);
+        var queue = this.DrawPlaylistTabToggle("QUEUE", config.ShowPlaylistQueue, toggleSize);
+        SkinnedPanel.SameRow(RowGap);
+        var history = this.DrawPlaylistTabToggle("HISTORY", config.ShowPlaylistHistory, toggleSize);
+        if ((library, queue, history) != (config.ShowPlaylistLibrary, config.ShowPlaylistQueue, config.ShowPlaylistHistory))
+        {
+            config.ShowPlaylistLibrary = library;
+            config.ShowPlaylistQueue = queue;
+            config.ShowPlaylistHistory = history;
+            this.plugin.PlaylistWindow.RefreshTabVisibility();
+            this.plugin.Save();
+        }
+    }
+
+    private TrackNameTags DrawTrackNameTagToggle(string label, TrackNameTags tag, Vector2 size)
+    {
+        var hidden = (this.plugin.Configuration.HiddenTrackNameTags & tag) != 0;
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, $"##hide_tag_{label}", $"HIDE {label}", size, hidden))
+            hidden = !hidden;
+
+        if (ImGui.IsItemHovered())
+        {
+            var tagName = tag switch
+            {
+                TrackNameTags.Key => "musical key and Camelot",
+                TrackNameTags.Length => "length",
+                _ => label,
+            };
+            ImGui.SetTooltip($"{(hidden ? "Show" : "Hide")} {tagName} tags in track names.");
+        }
+
+        return hidden ? tag : TrackNameTags.None;
+    }
+
+    private bool DrawPlaylistTabToggle(string label, bool visible, Vector2 size)
+    {
+        var clicked = SkinnedPanel.Button(this.plugin.CurrentSkin, $"##playlist_tab_{label}", label, size, visible);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip($"{(visible ? "Hide" : "Show")} the {label.ToLowerInvariant()} tab in the playlist.");
+
+        return clicked ? !visible : visible;
     }
 
     public void DrawSettingsFooter(Vector2 position, float width)
@@ -310,8 +367,8 @@ public sealed class SetupPopup : IDisposable
             return;
         }
 
-        var nRootSize = this.nRootLogo?.Size ?? Vector2.Zero;
-        var koFiSize = this.koFiLogo?.Size ?? Vector2.Zero;
+        var nRootSize = (this.nRootLogo?.Size ?? Vector2.Zero) * SkinnedPanel.Scale;
+        var koFiSize = (this.koFiLogo?.Size ?? Vector2.Zero) * SkinnedPanel.Scale;
         var hasBoth = this.nRootLogo is not null && this.koFiLogo is not null;
         var brandWidth = nRootSize.X + koFiSize.X + (hasBoth ? RowGap : 0);
 
@@ -447,7 +504,7 @@ public sealed class SetupPopup : IDisposable
         }
 
         this.BeginSetupColumn();
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##continue_playlist_vfx", "PLAYLIST & VFX SETTINGS", new Vector2(186, ButtonHeight)))
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##continue_playlist_vfx", "PLAYLIST & VFX SETTINGS", new Vector2(186 * SkinnedPanel.Scale, ButtonHeight)))
             this.settingsPage = SettingsPage.PlaylistVfx;
     }
 
@@ -459,12 +516,15 @@ public sealed class SetupPopup : IDisposable
             this.BeginSetupColumn();
             ImGui.TextWrapped("Choose a music mod before configuring saved playlists or VFX behavior.");
             this.BeginSetupColumn();
-            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##choose_source_first", "CHOOSE A MOD", new Vector2(112, ButtonHeight)))
+            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##choose_source_first", "CHOOSE A MOD", new Vector2(112 * SkinnedPanel.Scale, ButtonHeight)))
                 this.settingsPage = SettingsPage.Sources;
 
             return;
         }
 
+        this.BeginSetupColumn();
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##edit_set", "OPEN SET EDITOR", new Vector2(columnWidth, ButtonHeight)))
+            this.plugin.SetEditor.OpenEditor();
         this.DrawPresetControls(columnWidth);
         this.DrawVfxSettings(columnWidth);
         this.DrawChangedItems(columnWidth);
@@ -499,7 +559,7 @@ public sealed class SetupPopup : IDisposable
             return this.vfxColumnWidth;
         }
 
-        var columnWidth = MathF.Min(VfxColumnTargetWidth, MathF.Max(1, ImGui.GetContentRegionAvail().X));
+        var columnWidth = MathF.Min(VfxColumnTargetWidth * SkinnedPanel.Scale, MathF.Max(1, ImGui.GetContentRegionAvail().X));
         CenterCurrentContent(columnWidth);
         return columnWidth;
     }
@@ -578,7 +638,7 @@ public sealed class SetupPopup : IDisposable
         var canUpdateActive = !string.IsNullOrWhiteSpace(activePresetName)
             && (activeModified || !activePresetExists);
         ImGui.BeginDisabled(!canUpdateActive);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##update_active_preset", "SAVE CHANGES", new Vector2(112, ButtonHeight)))
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##update_active_preset", "SAVE CHANGES", new Vector2(112 * SkinnedPanel.Scale, ButtonHeight)))
         {
             if (activePresetExists)
             {
@@ -601,8 +661,8 @@ public sealed class SetupPopup : IDisposable
                 : "Available after making changes to a loaded playlist.");
 
         this.BeginSetupColumn();
-        const float saveAsButtonWidth = 74;
-        ImGui.SetNextItemWidth(MathF.Max(145, columnWidth - saveAsButtonWidth - RowGap));
+        var saveAsButtonWidth = 74 * SkinnedPanel.Scale;
+        ImGui.SetNextItemWidth(MathF.Max(145 * SkinnedPanel.Scale, columnWidth - saveAsButtonWidth - RowGap));
         var submitSaveAs = ImGui.InputTextWithHint(
             "##presetname",
             "new playlist name",
@@ -632,11 +692,11 @@ public sealed class SetupPopup : IDisposable
         }
 
         this.BeginSetupColumn();
-        const float loadButtonWidth = 56;
-        const float deleteButtonWidth = 68;
-        ImGui.SetNextItemWidth(MathF.Max(145, columnWidth - loadButtonWidth - deleteButtonWidth - RowGap * 2));
+        var loadButtonWidth = 56 * SkinnedPanel.Scale;
+        var deleteButtonWidth = 68 * SkinnedPanel.Scale;
+        ImGui.SetNextItemWidth(MathF.Max(145 * SkinnedPanel.Scale, columnWidth - loadButtonWidth - deleteButtonWidth - RowGap * 2));
         ImGui.BeginDisabled(presets.Count == 0);
-        if (ImGui.BeginCombo("##preset", comboLabel))
+        if (SkinnedPanel.BeginCombo("##preset", comboLabel))
         {
             foreach (var preset in presets)
             {
@@ -693,8 +753,8 @@ public sealed class SetupPopup : IDisposable
         ImGui.EndDisabled();
 
         this.BeginSetupColumn();
-        const float renameButtonWidth = 72;
-        ImGui.SetNextItemWidth(MathF.Max(145, columnWidth - renameButtonWidth - RowGap));
+        var renameButtonWidth = 72 * SkinnedPanel.Scale;
+        ImGui.SetNextItemWidth(MathF.Max(145 * SkinnedPanel.Scale, columnWidth - renameButtonWidth - RowGap));
         ImGui.BeginDisabled(selectedPreset is null);
         var submitRename = ImGui.InputTextWithHint(
             "##presetrename",
@@ -728,7 +788,8 @@ public sealed class SetupPopup : IDisposable
 
     private void DrawPresetConfirmPopups()
     {
-        if (SkinnedPanel.BeginPopup(this.plugin.CurrentSkin, "overwrite_playlist_preset", PresetConfirmSize, PresetConfirmSize, false, null))
+        if (SkinnedPanel.BeginPopup(this.plugin.CurrentSkin, "overwrite_playlist_preset", PresetConfirmSize, PresetConfirmSize, false, null,
+                SkinHelper.OtherWindowScale(this.plugin.Configuration)))
         {
             SkinnedPanel.Title(this.plugin.CurrentSkin, "Overwrite playlist");
             SkinnedPanel.BodyTopCursor(this.plugin.CurrentSkin);
@@ -736,8 +797,8 @@ public sealed class SetupPopup : IDisposable
                 this.plugin.CurrentSkin,
                 $"Replace saved '{this.pendingPresetName}' with {this.plugin.Configuration.Playlist.Count} current tracks?",
                 true);
-            SkinnedPanel.BottomButtonRow(this.plugin.CurrentSkin, 96 + RowGap + 80, ButtonHeight);
-            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_overwrite_preset", "OVERWRITE", new Vector2(96, ButtonHeight)))
+            SkinnedPanel.BottomButtonRow(this.plugin.CurrentSkin, (96 + 80) * SkinnedPanel.Scale + RowGap, ButtonHeight);
+            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_overwrite_preset", "OVERWRITE", new Vector2(96 * SkinnedPanel.Scale, ButtonHeight)))
             {
                 if (this.controller.SaveCurrentPlaylistAs(this.pendingPresetName))
                 {
@@ -751,7 +812,7 @@ public sealed class SetupPopup : IDisposable
             }
 
             SkinnedPanel.SameRow(RowGap);
-            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_overwrite_preset", "CANCEL", new Vector2(80, ButtonHeight)))
+            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_overwrite_preset", "CANCEL", new Vector2(80 * SkinnedPanel.Scale, ButtonHeight)))
             {
                 this.pendingPresetName = string.Empty;
                 ImGui.CloseCurrentPopup();
@@ -760,7 +821,8 @@ public sealed class SetupPopup : IDisposable
             SkinnedPanel.EndPopup(this.plugin.CurrentSkin);
         }
 
-        if (SkinnedPanel.BeginPopup(this.plugin.CurrentSkin, "load_playlist_preset", PresetConfirmSize, PresetConfirmSize, false, null))
+        if (SkinnedPanel.BeginPopup(this.plugin.CurrentSkin, "load_playlist_preset", PresetConfirmSize, PresetConfirmSize, false, null,
+                SkinHelper.OtherWindowScale(this.plugin.Configuration)))
         {
             SkinnedPanel.Title(this.plugin.CurrentSkin, "Load playlist");
             SkinnedPanel.BodyTopCursor(this.plugin.CurrentSkin);
@@ -768,8 +830,8 @@ public sealed class SetupPopup : IDisposable
                 this.plugin.CurrentSkin,
                 $"Replace the current unsaved playlist with '{this.pendingLoadPresetName}'? Saved playlists are not deleted.",
                 true);
-            SkinnedPanel.BottomButtonRow(this.plugin.CurrentSkin, 80 + RowGap + 80, ButtonHeight);
-            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_load_preset", "LOAD", new Vector2(80, ButtonHeight)))
+            SkinnedPanel.BottomButtonRow(this.plugin.CurrentSkin, (80 + 80) * SkinnedPanel.Scale + RowGap, ButtonHeight);
+            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_load_preset", "LOAD", new Vector2(80 * SkinnedPanel.Scale, ButtonHeight)))
             {
                 this.controller.LoadPlaylistPreset(this.pendingLoadPresetName);
                 this.pendingLoadPresetName = string.Empty;
@@ -777,7 +839,7 @@ public sealed class SetupPopup : IDisposable
             }
 
             SkinnedPanel.SameRow(RowGap);
-            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_load_preset", "CANCEL", new Vector2(80, ButtonHeight)))
+            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_load_preset", "CANCEL", new Vector2(80 * SkinnedPanel.Scale, ButtonHeight)))
             {
                 this.pendingLoadPresetName = string.Empty;
                 ImGui.CloseCurrentPopup();
@@ -786,7 +848,8 @@ public sealed class SetupPopup : IDisposable
             SkinnedPanel.EndPopup(this.plugin.CurrentSkin);
         }
 
-        if (SkinnedPanel.BeginPopup(this.plugin.CurrentSkin, "delete_playlist_preset", PresetConfirmSize, PresetConfirmSize, false, null))
+        if (SkinnedPanel.BeginPopup(this.plugin.CurrentSkin, "delete_playlist_preset", PresetConfirmSize, PresetConfirmSize, false, null,
+                SkinHelper.OtherWindowScale(this.plugin.Configuration)))
         {
             SkinnedPanel.Title(this.plugin.CurrentSkin, "Delete playlist");
             SkinnedPanel.BodyTopCursor(this.plugin.CurrentSkin);
@@ -794,8 +857,8 @@ public sealed class SetupPopup : IDisposable
                 this.plugin.CurrentSkin,
                 $"Delete saved '{this.pendingPresetName}'? The current tracks stay loaded.",
                 true);
-            SkinnedPanel.BottomButtonRow(this.plugin.CurrentSkin, 80 + RowGap + 80, ButtonHeight);
-            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_delete_preset", "DELETE", new Vector2(80, ButtonHeight)))
+            SkinnedPanel.BottomButtonRow(this.plugin.CurrentSkin, (80 + 80) * SkinnedPanel.Scale + RowGap, ButtonHeight);
+            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_delete_preset", "DELETE", new Vector2(80 * SkinnedPanel.Scale, ButtonHeight)))
             {
                 if (this.controller.DeletePlaylistPreset(this.pendingPresetName)
                     && string.Equals(this.selectedPresetName, this.pendingPresetName, StringComparison.OrdinalIgnoreCase))
@@ -810,7 +873,7 @@ public sealed class SetupPopup : IDisposable
             }
 
             SkinnedPanel.SameRow(RowGap);
-            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_delete_preset", "CANCEL", new Vector2(80, ButtonHeight)))
+            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_delete_preset", "CANCEL", new Vector2(80 * SkinnedPanel.Scale, ButtonHeight)))
             {
                 this.pendingPresetName = string.Empty;
                 ImGui.CloseCurrentPopup();
@@ -865,7 +928,7 @@ public sealed class SetupPopup : IDisposable
         // right edge) as the filter narrows the longest visible mod name. Long labels clip
         // instead of widening the popup. Height is left to auto-fit.
         ImGui.SetNextWindowSizeConstraints(new Vector2(columnWidth, 0f), new Vector2(columnWidth, float.MaxValue));
-        if (!ImGui.BeginCombo("##mod", selectedLabel))
+        if (!SkinnedPanel.BeginCombo("##mod", selectedLabel))
             return;
 
         ImGui.SetNextItemWidth(-1);
@@ -905,7 +968,7 @@ public sealed class SetupPopup : IDisposable
 
         // Pin the dropdown width like the music combo so long labels clip instead of reflowing.
         ImGui.SetNextWindowSizeConstraints(new Vector2(columnWidth, 0f), new Vector2(columnWidth, float.MaxValue));
-        if (!ImGui.BeginCombo("##animmod", selectedLabel))
+        if (!SkinnedPanel.BeginCombo("##animmod", selectedLabel))
             return;
 
         ImGui.SetNextItemWidth(-1);
@@ -1042,7 +1105,8 @@ public sealed class SetupPopup : IDisposable
                 SourceConfirmSize,
                 SourceConfirmSize,
                 false,
-                null))
+                null,
+                SkinHelper.OtherWindowScale(this.plugin.Configuration)))
         {
             return;
         }
@@ -1056,8 +1120,8 @@ public sealed class SetupPopup : IDisposable
                 ? "The source has already changed."
                 : $"{this.SourceChangeTarget(change.Value)}\n\n{change.Value.Description}",
             true);
-        SkinnedPanel.BottomButtonRow(this.plugin.CurrentSkin, 118 + RowGap + 80, ButtonHeight);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_source_change", "CHANGE SOURCE", new Vector2(118, ButtonHeight)))
+        SkinnedPanel.BottomButtonRow(this.plugin.CurrentSkin, (118 + 80) * SkinnedPanel.Scale + RowGap, ButtonHeight);
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_source_change", "CHANGE SOURCE", new Vector2(118 * SkinnedPanel.Scale, ButtonHeight)))
         {
             if (change is not null)
                 this.ApplySourceChange(change.Value);
@@ -1067,7 +1131,7 @@ public sealed class SetupPopup : IDisposable
         }
 
         SkinnedPanel.SameRow(RowGap);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_source_change", "CANCEL", new Vector2(80, ButtonHeight)))
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_source_change", "CANCEL", new Vector2(80 * SkinnedPanel.Scale, ButtonHeight)))
         {
             this.pendingSourceChange = null;
             ImGui.CloseCurrentPopup();
@@ -1140,7 +1204,7 @@ public sealed class SetupPopup : IDisposable
         this.DrawDefaultVisualSetCombo(columnWidth, modDir);
 
         this.BeginSetupColumn();
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##open_vfx_sets", "EDIT VFX SETS", new Vector2(116, ButtonHeight)))
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##open_vfx_sets", "EDIT VFX SETS", new Vector2(116 * SkinnedPanel.Scale, ButtonHeight)))
         {
             this.plugin.VfxSetsWindow.IsOpen = true;
             this.plugin.SettingsWindow.IsOpen = false;
@@ -1196,8 +1260,8 @@ public sealed class SetupPopup : IDisposable
         }
 
         this.BeginVfxColumn(columnWidth);
-        const float changedButtonWidth = 96;
-        ImGui.SetNextItemWidth(MathF.Max(160, columnWidth - changedButtonWidth - RowGap));
+        var changedButtonWidth = 96 * SkinnedPanel.Scale;
+        ImGui.SetNextItemWidth(MathF.Max(160 * SkinnedPanel.Scale, columnWidth - changedButtonWidth - RowGap));
         ImGui.InputTextWithHint("##visual_option_filter", "filter option groups", ref this.visualOptionFilter, 96);
         SkinnedPanel.SameRow(RowGap);
         if (SkinnedPanel.Button(
@@ -1215,7 +1279,7 @@ public sealed class SetupPopup : IDisposable
         ImGui.TextDisabled($"{overriddenCount} override{(overriddenCount == 1 ? string.Empty : "s")} · {this.visualGroups.Count} groups available");
 
         this.BeginVfxColumn(columnWidth);
-        var scrollHeight = MathF.Max(1, ImGui.GetContentRegionAvail().Y - 2);
+        var scrollHeight = MathF.Max(1, ImGui.GetContentRegionAvail().Y - 2 * SkinnedPanel.Scale);
         var optionScrollId = $"##visual_option_scroll_{StorageScope.KeyForMod(modDir)}";
         if (!ImGui.BeginChild(optionScrollId, new Vector2(columnWidth, scrollHeight), false))
         {
@@ -1265,7 +1329,7 @@ public sealed class SetupPopup : IDisposable
                     : $"{selectedOption} (missing)";
 
             ImGui.SetNextItemWidth(optionWidth);
-            if (ImGui.BeginCombo("##vfx_option", label))
+            if (SkinnedPanel.BeginCombo("##vfx_option", label))
             {
                 if (ImGui.Selectable("(unchanged)", !hasSelected))
                 {
@@ -1312,7 +1376,7 @@ public sealed class SetupPopup : IDisposable
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip(string.Join("\n", missingKeys));
         SkinnedPanel.SameRow(RowGap);
-        if (!SkinnedPanel.Button(this.plugin.CurrentSkin, "##remove_missing_visual_options", "REMOVE MISSING", new Vector2(112, ButtonHeight)))
+        if (!SkinnedPanel.Button(this.plugin.CurrentSkin, "##remove_missing_visual_options", "REMOVE MISSING", new Vector2(112 * SkinnedPanel.Scale, ButtonHeight)))
             return;
 
         foreach (var key in missingKeys)
@@ -1343,7 +1407,7 @@ public sealed class SetupPopup : IDisposable
         this.BeginSetupColumn();
         ImGui.SetNextItemWidth(columnWidth);
 
-        if (ImGui.BeginCombo("##default_visual_set", currentLabel))
+        if (SkinnedPanel.BeginCombo("##default_visual_set", currentLabel))
         {
             if (ImGui.Selectable("No automatic VFX", current is null && !missing))
             {
@@ -1396,12 +1460,12 @@ public sealed class SetupPopup : IDisposable
             : selectedSet?.Name ?? "No saved sets";
 
         this.BeginVfxColumn(columnWidth);
-        const float newButtonWidth = 44;
-        const float cloneButtonWidth = 58;
-        const float deleteButtonWidth = 62;
-        ImGui.SetNextItemWidth(MathF.Max(135, columnWidth - newButtonWidth - cloneButtonWidth - deleteButtonWidth - RowGap * 3));
+        var newButtonWidth = 44 * SkinnedPanel.Scale;
+        var cloneButtonWidth = 58 * SkinnedPanel.Scale;
+        var deleteButtonWidth = 62 * SkinnedPanel.Scale;
+        ImGui.SetNextItemWidth(MathF.Max(135 * SkinnedPanel.Scale, columnWidth - newButtonWidth - cloneButtonWidth - deleteButtonWidth - RowGap * 3));
         ImGui.BeginDisabled(sets.Count == 0);
-        if (ImGui.BeginCombo("##visual_set", comboLabel))
+        if (SkinnedPanel.BeginCombo("##visual_set", comboLabel))
         {
             foreach (var set in sets)
             {
@@ -1443,8 +1507,8 @@ public sealed class SetupPopup : IDisposable
         ImGui.EndDisabled();
 
         this.BeginVfxColumn(columnWidth);
-        const float nameButtonWidth = 76;
-        ImGui.SetNextItemWidth(MathF.Max(160, columnWidth - nameButtonWidth - RowGap));
+        var nameButtonWidth = 76 * SkinnedPanel.Scale;
+        ImGui.SetNextItemWidth(MathF.Max(160 * SkinnedPanel.Scale, columnWidth - nameButtonWidth - RowGap));
         if (this.focusVisualSetName)
         {
             ImGui.SetKeyboardFocusHere();
@@ -1526,13 +1590,13 @@ public sealed class SetupPopup : IDisposable
             ImGui.SetTooltip("Usage refers to the current playlist. Option and emote changes save automatically.");
 
         this.BeginVfxColumn(columnWidth);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##refresh_visual_options", "REFRESH MOD", new Vector2(102, ButtonHeight)))
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##refresh_visual_options", "REFRESH MOD", new Vector2(102 * SkinnedPanel.Scale, ButtonHeight)))
             this.RefreshVisualModOptions(modDir);
 
         SkinnedPanel.SameRow(RowGap);
         var canReset = overrideCount > 0 || set.Emotes.Count > 0 || set.SuppressFallbackEmote;
         ImGui.BeginDisabled(!canReset);
-        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##reset_visual_set", "RESET SET", new Vector2(86, ButtonHeight)))
+        if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##reset_visual_set", "RESET SET", new Vector2(86 * SkinnedPanel.Scale, ButtonHeight)))
         {
             this.pendingResetVisualSetName = set.Name;
             ImGui.OpenPopup("reset_visual_set");
@@ -1564,7 +1628,8 @@ public sealed class SetupPopup : IDisposable
                 VisualSetConfirmSize,
                 VisualSetConfirmSize,
                 false,
-                null))
+                null,
+                SkinHelper.OtherWindowScale(this.plugin.Configuration)))
         {
             var set = this.controller.VisualSetsForMod(modDir).FirstOrDefault(candidate =>
                 string.Equals(candidate.Name, this.pendingResetVisualSetName, StringComparison.OrdinalIgnoreCase));
@@ -1575,8 +1640,8 @@ public sealed class SetupPopup : IDisposable
                 this.plugin.CurrentSkin,
                 $"{(overrideCount == 0 ? "Keep all options unchanged" : $"Return {overrideCount} override{(overrideCount == 1 ? string.Empty : "s")} to unchanged")} and reset emote behavior to inherit fallback for '{this.pendingResetVisualSetName}'?",
                 true);
-            SkinnedPanel.BottomButtonRow(this.plugin.CurrentSkin, 86 + RowGap + 80, ButtonHeight);
-            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_reset_visual_set", "RESET SET", new Vector2(86, ButtonHeight)))
+            SkinnedPanel.BottomButtonRow(this.plugin.CurrentSkin, (86 + 80) * SkinnedPanel.Scale + RowGap, ButtonHeight);
+            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_reset_visual_set", "RESET SET", new Vector2(86 * SkinnedPanel.Scale, ButtonHeight)))
             {
                 this.ResetVisualSet(modDir, this.pendingResetVisualSetName);
                 this.pendingResetVisualSetName = string.Empty;
@@ -1584,7 +1649,7 @@ public sealed class SetupPopup : IDisposable
             }
 
             SkinnedPanel.SameRow(RowGap);
-            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_reset_visual_set", "CANCEL", new Vector2(80, ButtonHeight)))
+            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_reset_visual_set", "CANCEL", new Vector2(80 * SkinnedPanel.Scale, ButtonHeight)))
             {
                 this.pendingResetVisualSetName = string.Empty;
                 ImGui.CloseCurrentPopup();
@@ -1599,7 +1664,8 @@ public sealed class SetupPopup : IDisposable
                 VisualSetConfirmSize,
                 VisualSetConfirmSize,
                 false,
-                null))
+                null,
+                SkinHelper.OtherWindowScale(this.plugin.Configuration)))
         {
             SkinnedPanel.Title(this.plugin.CurrentSkin, "Delete VFX set");
             SkinnedPanel.BodyTopCursor(this.plugin.CurrentSkin);
@@ -1607,8 +1673,8 @@ public sealed class SetupPopup : IDisposable
                 this.plugin.CurrentSkin,
                 $"Delete '{this.pendingDeleteVisualSetName}'? Its current and saved playlist references will be cleared.",
                 true);
-            SkinnedPanel.BottomButtonRow(this.plugin.CurrentSkin, 80 + RowGap + 80, ButtonHeight);
-            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_delete_visual_set", "DELETE", new Vector2(80, ButtonHeight)))
+            SkinnedPanel.BottomButtonRow(this.plugin.CurrentSkin, (80 + 80) * SkinnedPanel.Scale + RowGap, ButtonHeight);
+            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##confirm_delete_visual_set", "DELETE", new Vector2(80 * SkinnedPanel.Scale, ButtonHeight)))
             {
                 this.DeleteVisualSet(modDir, this.pendingDeleteVisualSetName);
                 this.pendingDeleteVisualSetName = string.Empty;
@@ -1616,7 +1682,7 @@ public sealed class SetupPopup : IDisposable
             }
 
             SkinnedPanel.SameRow(RowGap);
-            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_delete_visual_set", "CANCEL", new Vector2(80, ButtonHeight)))
+            if (SkinnedPanel.Button(this.plugin.CurrentSkin, "##cancel_delete_visual_set", "CANCEL", new Vector2(80 * SkinnedPanel.Scale, ButtonHeight)))
             {
                 this.pendingDeleteVisualSetName = string.Empty;
                 ImGui.CloseCurrentPopup();
@@ -1667,7 +1733,7 @@ public sealed class SetupPopup : IDisposable
         ImGui.TextUnformatted("Emote when this set starts");
         this.BeginVfxColumn(columnWidth);
         ImGui.SetNextItemWidth(columnWidth);
-        if (ImGui.BeginCombo("##visual_set_emote", comboLabel))
+        if (SkinnedPanel.BeginCombo("##visual_set_emote", comboLabel))
         {
             if (ImGui.Selectable($"Inherit fallback — {fallbackLabel}", inheritsFallback))
             {
@@ -2092,7 +2158,7 @@ public sealed class SetupPopup : IDisposable
         ImGui.TextUnformatted("Fallback emote");
         this.BeginSetupColumn();
         ImGui.SetNextItemWidth(columnWidth);
-        if (ImGui.BeginCombo("##playemote", comboLabel))
+        if (SkinnedPanel.BeginCombo("##playemote", comboLabel))
         {
             if (ImGui.Selectable(noneLabel, current is null))
                 this.ClearModEmote(modDirKey);
@@ -2171,7 +2237,8 @@ public sealed class SetupPopup : IDisposable
     private void DrawContactLogo(string id, ContactLogo logo, Vector2 position, string link, string tooltip)
     {
         ImGui.SetCursorScreenPos(position);
-        if (ImGui.InvisibleButton(id, logo.Size))
+        var size = logo.Size * SkinnedPanel.Scale;
+        if (ImGui.InvisibleButton(id, size))
             Dalamud.Utility.Util.OpenLink(link);
 
         var hovered = ImGui.IsItemHovered();
@@ -2182,7 +2249,7 @@ public sealed class SetupPopup : IDisposable
         ImGui.GetWindowDrawList().AddImage(
             logo.Texture.Handle,
             position,
-            position + logo.Size,
+            position + size,
             Vector2.Zero,
             Vector2.One,
             ImGui.GetColorU32(tint));

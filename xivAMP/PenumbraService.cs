@@ -15,6 +15,7 @@ public sealed class PenumbraService : IDisposable
     private readonly IPluginLog log;
     private readonly EventSubscriber? penumbraInitialized;
     private readonly EventSubscriber? penumbraDisposed;
+    private readonly EventSubscriber<nint, int>? gameObjectRedrawn;
     private readonly GetAvailableModSettings? getAvailableModSettings;
     private readonly GetCollectionForObject? getCollectionForObject;
     private readonly GetCurrentModSettingsWithTemp? getCurrentModSettingsWithTemp;
@@ -23,8 +24,10 @@ public sealed class PenumbraService : IDisposable
     private readonly GetChangedItems? getChangedItems;
     private readonly RedrawObject? redrawObject;
     private readonly RemoveAllTemporaryModSettingsPlayer? removeAllTemporaryModSettingsPlayer;
+    private readonly RemoveTemporaryModSettingsPlayer? removeTemporaryModSettingsPlayer;
     private readonly SetTemporaryModSettingsPlayer? setTemporaryModSettingsPlayer;
     private readonly TrySetModSetting? trySetModSetting;
+    private (string Mod, bool RestoreOptions, bool Enabled, Dictionary<string, IReadOnlyList<string>> Options)? queueVisualRestore;
 
     public PenumbraService(IDalamudPluginInterface pluginInterface, IPluginLog log)
     {
@@ -39,6 +42,7 @@ public sealed class PenumbraService : IDisposable
             this.getChangedItems = new GetChangedItems(pluginInterface);
             this.redrawObject = new RedrawObject(pluginInterface);
             this.removeAllTemporaryModSettingsPlayer = new RemoveAllTemporaryModSettingsPlayer(pluginInterface);
+            this.removeTemporaryModSettingsPlayer = new RemoveTemporaryModSettingsPlayer(pluginInterface);
             this.setTemporaryModSettingsPlayer = new SetTemporaryModSettingsPlayer(pluginInterface);
             this.trySetModSetting = new TrySetModSetting(pluginInterface);
 
@@ -57,6 +61,8 @@ public sealed class PenumbraService : IDisposable
             // Track Penumbra load/unload so availability recovers without a plugin reload.
             this.penumbraInitialized = Initialized.Subscriber(pluginInterface, this.OnPenumbraInitialized);
             this.penumbraDisposed = Disposed.Subscriber(pluginInterface, this.OnPenumbraDisposed);
+            this.gameObjectRedrawn = GameObjectRedrawn.Subscriber(pluginInterface,
+                (address, index) => this.PlayerRedrawn?.Invoke(address, index));
         }
         catch (Exception ex)
         {
@@ -69,11 +75,13 @@ public sealed class PenumbraService : IDisposable
 
     /// <summary>Raised when Penumbra (re)initializes after this plugin loaded.</summary>
     public event Action? PenumbraReady;
+    public event Action<nint, int>? PlayerRedrawn;
 
     public void Dispose()
     {
         this.penumbraInitialized?.Dispose();
         this.penumbraDisposed?.Dispose();
+        this.gameObjectRedrawn?.Dispose();
     }
 
     /// <summary>
@@ -324,6 +332,7 @@ public sealed class PenumbraService : IDisposable
             var code = this.removeAllTemporaryModSettingsPlayer.Invoke(objectIndex, TemporaryKey);
             if (!IsSuccess(code))
                 return Result.Fail($"Penumbra rejected temporary reset: {code}");
+            this.queueVisualRestore = null;
 
             if (redraw && this.redrawObject is not null)
                 this.redrawObject.Invoke(objectIndex, RedrawType.Redraw);
@@ -337,7 +346,59 @@ public sealed class PenumbraService : IDisposable
         }
     }
 
+    internal Result ApplyQueueVisuals(int objectIndex, string modDirectory, IReadOnlyDictionary<string, string> selections, bool restoreOptions)
+    {
+        if (selections.Count == 0)
+            return Result.Ok();
+        if (!this.IsAvailable)
+            return Result.Fail("Penumbra is not available.");
+
+        try
+        {
+            var options = selections.ToDictionary(pair => pair.Key, pair => (IReadOnlyList<string>)[pair.Value], StringComparer.OrdinalIgnoreCase);
+            var previous = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+            var enabled = true;
+            var code = this.MergeTemporary(objectIndex, modDirectory, options, previous: previous, before: value => enabled = value);
+            if (!IsSuccess(code))
+                return Result.Fail(DescribeFailure(code, modDirectory));
+            this.queueVisualRestore = (modDirectory, restoreOptions, enabled, previous);
+            return Result.Ok();
+        }
+        catch (Exception ex)
+        {
+            this.log.Error(ex, "Could not apply the queue VFX override.");
+            return Result.Fail($"Queue VFX: {ex.Message}");
+        }
+    }
+
+    internal Result RestoreQueueVisuals(int objectIndex)
+    {
+        if (this.queueVisualRestore is not { } restore)
+            return Result.Ok();
+        try
+        {
+            var code = restore.RestoreOptions
+                ? this.MergeTemporary(objectIndex, restore.Mod, restore.Options, enable: restore.Enabled)
+                : this.removeTemporaryModSettingsPlayer!.Invoke(objectIndex, restore.Mod, TemporaryKey, string.Empty);
+            if (!IsSuccess(code) && code != PenumbraApiEc.ModMissing)
+                return Result.Fail("Could not restore queue VFX. " + DescribeFailure(code, restore.Mod));
+            this.queueVisualRestore = null;
+            return Result.Ok();
+        }
+        catch (Exception ex)
+        {
+            this.log.Error(ex, "Could not restore the queue VFX override.");
+            return Result.Fail($"Could not restore queue VFX: {ex.Message}");
+        }
+    }
+
     private PenumbraApiEc ApplyTemporary(int objectIndex, string modDirectory, IReadOnlyDictionary<string, string> optionSelections)
+        => this.MergeTemporary(objectIndex, modDirectory, optionSelections.ToDictionary(
+            pair => pair.Key, pair => (IReadOnlyList<string>)[pair.Value], StringComparer.OrdinalIgnoreCase));
+
+    private PenumbraApiEc MergeTemporary(int objectIndex, string modDirectory,
+        IReadOnlyDictionary<string, IReadOnlyList<string>> optionSelections, bool enable = true,
+        Dictionary<string, IReadOnlyList<string>>? previous = null, Action<bool>? before = null)
     {
         if (this.getCollectionForObject is null || this.getCurrentModSettingsWithTemp is null || this.setTemporaryModSettingsPlayer is null)
             return PenumbraApiEc.InvalidArgument;
@@ -355,13 +416,17 @@ public sealed class PenumbraService : IDisposable
         if (currentSettings is not { } settings)
             return PenumbraApiEc.ModMissing;
 
-        var (_, priority, settingsDict, _, _) = settings;
+        var (enabled, priority, settingsDict, _, _) = settings;
+        before?.Invoke(enabled);
         var merged = settingsDict.ToDictionary(
             pair => pair.Key,
             pair => (IReadOnlyList<string>)pair.Value.ToList(),
             StringComparer.OrdinalIgnoreCase);
-        foreach (var (optionGroup, optionName) in optionSelections)
-            merged[optionGroup] = [optionName];
+        foreach (var (group, options) in optionSelections)
+        {
+            previous?.Add(group, merged.GetValueOrDefault(group) ?? []);
+            merged[group] = options;
+        }
 
         // Play must work even when the mod is disabled in the player's persistent
         // collection. This temporary override is removed when xivAMP releases control,
@@ -370,7 +435,7 @@ public sealed class PenumbraService : IDisposable
             objectIndex,
             modDirectory,
             false,
-            true,
+            enable,
             priority,
             merged,
             TemporarySource,
@@ -409,6 +474,7 @@ public sealed class PenumbraService : IDisposable
     private void OnPenumbraDisposed()
     {
         this.IsAvailable = false;
+        this.queueVisualRestore = null;
         this.log.Information("Penumbra disposed; IPC is no longer available.");
     }
 

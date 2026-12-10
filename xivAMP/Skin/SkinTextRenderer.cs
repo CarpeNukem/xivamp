@@ -26,7 +26,7 @@ public static class SkinTextRenderer
         ['{'] = (1, 22), ['}'] = (1, 23),
     };
 
-    public static bool DrawText(WinampSkin skin, string text, Vector2 position, float maxWidth, float scale)
+    public static bool DrawText(WinampSkin skin, string text, Vector2 position, float maxWidth, float scale, uint tint = uint.MaxValue)
     {
         if (!skin.TryGetTexture("TEXT", out _))
             return false;
@@ -45,7 +45,7 @@ public static class SkinTextRenderer
                 coords.Row * CharacterHeight,
                 CharacterWidth,
                 CharacterHeight);
-            SkinRenderer.DrawSprite(skin, sprite, position + new Vector2(i * CharacterWidth * scale, 0), new Vector2(CharacterWidth, CharacterHeight) * scale);
+            SkinRenderer.DrawSprite(skin, sprite, position + new Vector2(i * CharacterWidth * scale, 0), new Vector2(CharacterWidth, CharacterHeight) * scale, tint);
         }
 
         return true;

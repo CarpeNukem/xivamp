@@ -296,7 +296,7 @@ internal sealed class VisualSetStorage
     private string ScopeDirectory(string modDirectory)
         => Path.Combine(this.VisualSetsDirectory, StorageScope.KeyForMod(modDirectory));
 
-    private static VisualSet CloneSet(VisualSet set)
+    internal static VisualSet CloneSet(VisualSet set)
     {
         var json = JsonSerializer.Serialize(set, JsonOptions);
         return JsonSerializer.Deserialize<VisualSet>(json, JsonOptions) ?? new VisualSet();

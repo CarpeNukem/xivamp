@@ -17,11 +17,18 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\xivAMP\SetDraftSnapshot.cs" Link="SetDraftSnapshot.cs" />
+    <Compile Include="..\xivAMP\SetLayout.cs" Link="SetLayout.cs" />
+    <Compile Include="..\xivAMP\TrackLibrary.cs" Link="TrackLibrary.cs" />
+    <Compile Include="..\xivAMP\PlayHistory.cs" Link="PlayHistory.cs" />
     <Compile Include="..\xivAMP\PlaylistEntry.cs" Link="PlaylistEntry.cs" />
+    <Compile Include="..\xivAMP\PlaylistPreset.cs" Link="PlaylistPreset.cs" />
     <Compile Include="..\xivAMP\PlaylistFormat.cs" Link="PlaylistFormat.cs" />
     <Compile Include="..\xivAMP\PenumbraModMetadataReader.cs" Link="PenumbraModMetadataReader.cs" />
     <Compile Include="..\xivAMP\Result.cs" Link="Result.cs" />
+    <Compile Include="..\xivAMP\Services\UpNextQueue.cs" Link="Services\UpNextQueue.cs" />
     <Compile Include="..\xivAMP\Services\StorageScope.cs" Link="Services\StorageScope.cs" />
+    <Compile Include="..\xivAMP\Services\PlaylistPresetStorage.cs" Link="Services\PlaylistPresetStorage.cs" />
     <Compile Include="..\xivAMP\Services\VisualSetStorage.cs" Link="Services\VisualSetStorage.cs" />
   </ItemGroup>
 </Project>

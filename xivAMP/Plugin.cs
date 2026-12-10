@@ -38,9 +38,11 @@ public sealed class Plugin : IDalamudPlugin
     {
         this.Configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         this.MigrateConfigurationLayout();
+        this.Configuration.Folders ??= [];
+        SetLayout.NormalizeFolders(this.Configuration.Folders, this.Configuration.Playlist.Count);
 
         // Mirror the display preference into PlaylistFormat before anything renders a name.
-        PlaylistFormat.HideTrackMetadata = this.Configuration.HideTrackMetadata;
+        PlaylistFormat.HiddenTrackNameTags = this.Configuration.HiddenTrackNameTags;
         var configDirectory = PluginInterface.GetPluginConfigDirectory();
         this.PlaylistPresets = new PlaylistPresetStorage(configDirectory, Log);
         this.VisualSets = new VisualSetStorage(configDirectory, Log);
@@ -62,12 +64,15 @@ public sealed class Plugin : IDalamudPlugin
         this.PlaylistWindow = new PlaylistWindow(this, this.controller);
         this.AddTracksWindow = new AddTracksWindow(this);
         this.SettingsWindow = new SettingsWindow(this, this.settingsPanel);
+        this.SetEditor = new SetEditorWindow(this);
         this.VfxSetsWindow = new VfxSetsWindow(this, this.settingsPanel);
         this.WindowSystem.AddWindow(this.playerWindow);
         this.WindowSystem.AddWindow(this.PlaylistWindow);
+        this.PlaylistWindow.RegisterPanels(this.WindowSystem);
         this.WindowSystem.AddWindow(this.AddTracksWindow);
         this.WindowSystem.AddWindow(this.SettingsWindow);
         this.WindowSystem.AddWindow(this.VfxSetsWindow);
+        this.WindowSystem.AddWindow(this.SetEditor);
 
         CommandManager.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
@@ -141,6 +146,8 @@ public sealed class Plugin : IDalamudPlugin
 
     internal SettingsWindow SettingsWindow { get; }
 
+    internal SetEditorWindow SetEditor { get; }
+
     internal VfxSetsWindow VfxSetsWindow { get; }
 
     internal WindowSystem WindowSystem { get; } = new("xivAMP");
@@ -163,6 +170,8 @@ public sealed class Plugin : IDalamudPlugin
 
         this.playerWindow.IsOpen = false;
         this.PlaylistWindow.IsOpen = false;
+        this.PlaylistWindow.ClosePanels();
+        this.SetEditor.IsOpen = false;
         this.AddTracksWindow.IsOpen = false;
         this.SettingsWindow.IsOpen = false;
         this.VfxSetsWindow.IsOpen = false;
@@ -339,6 +348,7 @@ public sealed class Plugin : IDalamudPlugin
     private void OnFrameworkUpdate(IFramework framework)
     {
         this.controller.UpdateMovementStop();
+        this.controller.UpdatePlaybackEmote();
         this.controller.UpdateModAvailability();
     }
 

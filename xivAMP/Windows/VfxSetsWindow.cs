@@ -22,7 +22,7 @@ public sealed class VfxSetsWindow : Window
 
     public override void PreDraw()
     {
-        SkinnedPanel.PushWindowStyle(this.plugin.CurrentSkin);
+        SkinnedPanel.PushWindowStyle(this.plugin.CurrentSkin, SkinHelper.OtherWindowScale(this.plugin.Configuration));
 
         if (!this.plugin.PlayerWindow.IsOpen)
             this.IsOpen = false;
@@ -30,23 +30,25 @@ public sealed class VfxSetsWindow : Window
         var config = this.plugin.Configuration;
         var width = config.VfxSetsWindowWidth <= 0 ? MinSize.X : MathF.Max(MinSize.X, config.VfxSetsWindowWidth);
         var height = config.VfxSetsWindowHeight <= 0 ? MinSize.Y : MathF.Max(MinSize.Y, config.VfxSetsWindowHeight);
-        this.Size = new Vector2(width, height);
+        this.Size = new Vector2(width, height) * SkinHelper.OtherWindowScale(config);
         this.SizeCondition = ImGuiCond.Always;
 
-        if (SkinnedPanel.TryGetWindowDragPosition("vfx_sets", out var draggedPosition))
+        var screenSize = new Vector2(width, height) * SkinHelper.OtherWindowScreenScale(config);
+        if (SkinnedPanel.TryGetWindowDragPosition("vfx_sets", screenSize, out var draggedPosition))
         {
             this.Position = draggedPosition;
             this.PositionCondition = ImGuiCond.Always;
             return;
         }
 
-        this.PositionCondition = ImGuiCond.None;
+        this.Position = null;
         if (config.HasPlayerWindowPosition)
         {
             var scale = SkinHelper.SkinScale(config);
-            this.Position = new Vector2(
+            var initial = new Vector2(
                 config.PlayerWindowX + this.plugin.PlayerWindow.CurrentSize.X * scale + 8 * scale,
                 config.PlayerWindowY);
+            this.Position = SkinHelper.ClampToScreen(initial, screenSize);
             this.PositionCondition = ImGuiCond.FirstUseEver;
         }
     }
@@ -58,22 +60,23 @@ public sealed class VfxSetsWindow : Window
     {
         try
         {
+            var scale = SkinnedPanel.Scale;
             SkinnedPanel.BeginWindowBody(this.plugin.CurrentSkin, "vfx_sets", MinSize, resizable: true, onResize: size =>
             {
                 this.plugin.Configuration.VfxSetsWindowWidth = size.X;
                 this.plugin.Configuration.VfxSetsWindowHeight = size.Y;
                 this.plugin.Save();
-            });
+            }, sizeScale: SkinHelper.OtherWindowScreenScale(this.plugin.Configuration));
 
             SkinnedPanel.Title(this.plugin.CurrentSkin, "VFX SETS");
             if (SkinnedPanel.WindowCloseClicked(this.plugin.CurrentSkin))
                 this.IsOpen = false;
 
-            var bodyTop = SkinnedPanel.ContentCursorScreenPosition(this.plugin.CurrentSkin) + new Vector2(0, 16);
+            var bodyTop = SkinnedPanel.ContentCursorScreenPosition(this.plugin.CurrentSkin) + new Vector2(0, 16 * scale);
             var availableWidth = SkinnedPanel.ContentWidth(this.plugin.CurrentSkin);
             var scrollbarGutter = MathF.Ceiling(ImGui.GetStyle().ScrollbarSize);
             var columnWidth = MathF.Min(
-                SetupPopup.VfxColumnTargetWidth,
+                SetupPopup.VfxColumnTargetWidth * scale,
                 MathF.Max(1, availableWidth - scrollbarGutter));
             SkinnedPanel.CenterNextItem(this.plugin.CurrentSkin, columnWidth);
             var columnLeft = ImGui.GetCursorScreenPos().X;
@@ -87,16 +90,15 @@ public sealed class VfxSetsWindow : Window
                     this.plugin.CurrentSkin,
                     "##back_to_settings",
                     "< SETTINGS",
-                    new Vector2(96, 20)))
+                    new Vector2(96, 20) * scale))
             {
                 this.plugin.SettingsWindow.IsOpen = true;
                 this.IsOpen = false;
             }
 
-            var scrollTop = bodyTop + new Vector2(0, NavigationHeight);
-            var reservedHeight = NavigationHeight + WindowStatusFooter.ReservedHeight;
-            var availableHeight = MathF.Max(48 + reservedHeight, contentBottom - bodyTop.Y);
-            var bodyHeight = MathF.Max(48, availableHeight - reservedHeight);
+            var scrollTop = bodyTop + new Vector2(0, NavigationHeight * scale);
+            var bodyHeight = MathF.Max(48 * scale,
+                contentBottom - scrollTop.Y - WindowStatusFooter.ReservedHeight);
             ImGui.SetCursorScreenPos(scrollTop);
             ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
             var drawBody = ImGui.BeginChild(

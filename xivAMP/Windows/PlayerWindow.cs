@@ -20,7 +20,6 @@ public sealed class PlayerWindow : Window
     private bool appliedInitialPosition;
     private bool draggingTitlebar;
     private Vector2 dragOffset;
-    private Vector2 lastViewportSize;
     private bool pendingPositionReset;
     private float scrollOffset;
     private DateTime lastPositionSave;
@@ -37,17 +36,13 @@ public sealed class PlayerWindow : Window
 
     public Vector2 CurrentSize => this.plugin.Configuration.MainWindowShade ? ShadeSize : BaseSize;
 
-    /// <summary>Actual on-screen height of the player window last frame (px). Used so the
-    /// playlist docks flush against the real bottom edge regardless of UI scale/rounding.</summary>
-    internal float RenderedHeight { get; private set; }
-
     public override void PreDraw()
     {
         // ImGui's default WindowMinSize (32px) would otherwise clamp the shaded
         // window, leaving an empty strip with a border below the 14px title bar.
         // Zeroing WindowPadding is required too: the default 8px padding makes the
         // 14px-tall window's content area degenerate, which breaks hit-testing on
-        // the mini transport/seek controls.
+        // the mini transport controls.
         ImGui.PushStyleVar(ImGuiStyleVar.WindowMinSize, Vector2.Zero);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
 
@@ -76,7 +71,6 @@ public sealed class PlayerWindow : Window
             this.Position = placed;
             this.PositionCondition = ImGuiCond.Always;
             this.appliedInitialPosition = true;
-            this.lastViewportSize = viewport.WorkSize;
             this.plugin.Configuration.HasPlayerWindowPosition = true;
             this.plugin.Configuration.PlayerWindowX = placed.X;
             this.plugin.Configuration.PlayerWindowY = placed.Y;
@@ -84,39 +78,25 @@ public sealed class PlayerWindow : Window
             return;
         }
 
-        // A resolution or window-mode switch moves the goalposts under an already-placed
-        // window: nothing else re-runs the clamp, because the initial restore is long done
-        // and the user is not dragging. Re-clamp whenever the viewport changes size.
-        var viewportSize = ImGui.GetMainViewport().WorkSize;
-        if (viewportSize != this.lastViewportSize)
-        {
-            this.lastViewportSize = viewportSize;
-            if (this.plugin.Configuration.HasPlayerWindowPosition)
-            {
-                this.Position = SkinHelper.ClampToScreen(
-                    new Vector2(this.plugin.Configuration.PlayerWindowX, this.plugin.Configuration.PlayerWindowY),
-                    screenSize);
-                this.PositionCondition = ImGuiCond.Always;
-                this.appliedInitialPosition = true;
-                return;
-            }
-        }
-
-        if (this.draggingTitlebar)
+        if (this.draggingTitlebar && ImGui.IsMousePosValid())
         {
             this.Position = SkinHelper.ClampToScreen(ImGui.GetIO().MousePos - this.dragOffset, screenSize);
             this.PositionCondition = ImGuiCond.Always;
             return;
         }
 
-        if (!this.appliedInitialPosition && this.plugin.Configuration.HasPlayerWindowPosition)
+        this.Position = null;
+        if (this.plugin.Configuration.HasPlayerWindowPosition)
         {
-            // Clamp on restore too: a saved position is only valid for the resolution and
-            // monitor layout it was saved under.
-            this.Position = SkinHelper.ClampToScreen(
-                new Vector2(this.plugin.Configuration.PlayerWindowX, this.plugin.Configuration.PlayerWindowY),
-                screenSize);
-            this.PositionCondition = ImGuiCond.Always;
+            // Recover a saved position if the display layout or viewport mode changes.
+            var saved = new Vector2(this.plugin.Configuration.PlayerWindowX, this.plugin.Configuration.PlayerWindowY);
+            var reachable = SkinHelper.ClampToScreen(saved, screenSize);
+            if (!this.appliedInitialPosition || reachable != saved)
+            {
+                this.Position = reachable;
+                this.PositionCondition = ImGuiCond.Always;
+            }
+
             this.appliedInitialPosition = true;
         }
     }
@@ -132,13 +112,8 @@ public sealed class PlayerWindow : Window
         var scale = SkinHelper.SkinScale(this.plugin.Configuration);
         this.Size = SkinHelper.Scaled(this.plugin.Configuration, this.CurrentSize);
         var origin = ImGui.GetWindowPos();
-        this.RenderedHeight = ImGui.GetWindowSize().Y;
-
-        if (!this.draggingTitlebar)
-            this.PositionCondition = ImGuiCond.None;
-
         this.ThrottledSavePosition(origin);
-        this.plugin.PlaylistWindow.DockTo(origin + new Vector2(0, this.RenderedHeight));
+        this.plugin.PlaylistWindow.DockTo(origin + new Vector2(0, ImGui.GetWindowSize().Y));
 
         // Never let a drawing/handler exception escape Draw: if it did, ImGui's
         // Begin/End and style-var stacks would be left unbalanced and crash the game.
@@ -152,7 +127,7 @@ public sealed class PlayerWindow : Window
             {
                 this.DrawChrome(origin, scale);
                 this.DrawVisualizer(origin, scale);
-                this.DrawClock(origin, scale);
+                this.DrawClock(origin, scale, shaded: false);
                 this.DrawMainText(origin, scale);
                 this.DrawMediaInfo(origin, scale);
                 this.DrawSliders(origin, scale);
@@ -215,7 +190,7 @@ public sealed class PlayerWindow : Window
             DrawDisplayText(origin + new Vector2(82, 4) * scale, new Vector2(32, 8) * scale, title);
 
         // Time (right display box). The baked colon sits at x≈144.
-        this.DrawShadeTime(origin, scale);
+        this.DrawClock(origin, scale, shaded: true);
 
         // Playing / paused indicator over the left edge of the title box.
         if (this.plugin.Configuration.IsPaused)
@@ -242,7 +217,7 @@ public sealed class PlayerWindow : Window
         if (this.ShadeHit(origin, scale, "s_eject", 215, 10, "Settings"))
             this.plugin.ToggleSettingsWindow();
 
-        // Mini position / seek bar.
+        // Read-only progress indicator.
         this.DrawShadePositionBar(origin, scale);
 
         // Restore (un-shade) and close buttons.
@@ -253,39 +228,9 @@ public sealed class PlayerWindow : Window
             this.plugin.CloseMainUi();
     }
 
-    private void DrawShadeTime(Vector2 origin, float scale)
-    {
-        if (this.plugin.Configuration.IsStopped)
-            return;
-
-        string label;
-        if (this.plugin.Configuration.IsPaused)
-        {
-            if (!this.BlinkVisible())
-                return;
-
-            label = "00:00";
-        }
-        else
-        {
-            if (string.IsNullOrWhiteSpace(this.plugin.Configuration.LastAppliedOptionName)
-                || this.plugin.Configuration.LastAppliedAtUtc == default)
-                return;
-
-            var duration = this.TrackDurationSeconds();
-            var totalSeconds = (int)Math.Max(0, this.EstimatedElapsedSeconds(duration));
-            var minutes = Math.Min(totalSeconds / 60, 99);
-            label = $"{minutes:00}:{totalSeconds % 60:00}";
-        }
-
-        // Position so the ':' (3rd glyph) lands on the baked colon at x≈144.
-        if (!SkinTextRenderer.DrawText(this.plugin.CurrentSkin, label, origin + new Vector2(134, 4) * scale, 30 * scale, scale))
-            DrawDisplayText(origin + new Vector2(134, 4) * scale, new Vector2(30, 8) * scale, label);
-    }
-
     private void DrawShadePositionBar(Vector2 origin, float scale)
     {
-        // The seek frame is baked into the shade background; overlay the thumb + hit area.
+        // The progress frame is baked into the shade background.
         var trackPos = origin + new Vector2(226, 4) * scale;
         var trackSize = new Vector2(17, 7) * scale;
 
@@ -301,15 +246,6 @@ public sealed class PlayerWindow : Window
             if (!SkinRenderer.DrawSprite(this.plugin.CurrentSkin, "MAIN_SHADE_POSITION_THUMB", new Vector2(thumbX, trackPos.Y), new Vector2(10, 7) * scale))
                 ImGui.GetWindowDrawList().AddRectFilled(new Vector2(thumbX, trackPos.Y), new Vector2(thumbX + thumbWidth, trackPos.Y + trackSize.Y), ImGui.GetColorU32(new Vector4(0.65f, 0.67f, 0.78f, 1.0f)));
         }
-
-        ImGui.SetCursorScreenPos(trackPos);
-        if (ImGui.InvisibleButton("##shade_position", trackSize) && duration > 0)
-        {
-            var local = Math.Clamp((ImGui.GetIO().MousePos.X - trackPos.X) / trackSize.X, 0, 1);
-            this.controller.SetEstimatedSeek(local * duration);
-        }
-        if (this.plugin.Configuration.ShowHoverHints && ImGui.IsItemHovered())
-            ImGui.SetTooltip(duration > 0 ? "Seek track" : "Track duration unknown");
     }
 
     private bool ShadeHit(Vector2 origin, float scale, string id, float localX, float width, string tooltip)
@@ -347,33 +283,53 @@ public sealed class PlayerWindow : Window
         }
     }
 
-    private void DrawClock(Vector2 origin, float scale)
+    private void DrawClock(Vector2 origin, float scale, bool shaded)
     {
-        // Stopped: no time display (matches Webamp's .stop #time { display: none }).
-        if (this.plugin.Configuration.IsStopped)
-            return;
-
-        if (this.plugin.Configuration.IsPaused)
+        var config = this.plugin.Configuration;
+        var pos = origin + (shaded ? new Vector2(129, 3) : new Vector2(39, 24)) * scale;
+        var size = (shaded ? new Vector2(32, 9) : new Vector2(62, 16)) * scale;
+        ImGui.SetCursorScreenPos(pos);
+        if (ImGui.InvisibleButton("##clock_mode", size))
         {
-            if (this.BlinkVisible())
-                this.DrawTimerLabel(origin, scale, "00:00");
-
-            return;
+            config.ShowRemainingTime = !config.ShowRemainingTime;
+            this.plugin.Save();
         }
 
-        if (string.IsNullOrWhiteSpace(this.plugin.Configuration.LastAppliedOptionName)
-            || this.plugin.Configuration.LastAppliedAtUtc == default)
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            if (config.ShowHoverHints)
+                ImGui.SetTooltip(config.ShowRemainingTime ? "Remaining time. Click for elapsed." : "Elapsed time. Click for remaining.");
+        }
+
+        if (config.IsStopped || (config.IsPaused && !this.BlinkVisible()))
+            return;
+        if (!config.IsPaused && (string.IsNullOrEmpty(config.LastAppliedOptionName) || config.LastAppliedAtUtc == default))
             return;
 
         var duration = this.TrackDurationSeconds();
-        var elapsed = this.EstimatedElapsedSeconds(duration);
-
-        // Winamp main clock shows total minutes (e.g. 62:03), capped at 99:59.
-        var totalSeconds = (int)Math.Max(0, elapsed);
-        var minutes = Math.Min(totalSeconds / 60, 99);
-        var label = $"{minutes:00}:{totalSeconds % 60:00}";
-
-        this.DrawTimerLabel(origin, scale, label);
+        var elapsed = config.IsPaused ? 0 : this.EstimatedElapsedSeconds(duration);
+        var seconds = config.ShowRemainingTime ? Math.Ceiling(duration - elapsed) : Math.Floor(elapsed);
+        var total = (int)Math.Clamp(seconds, 0, 5999);
+        var unknown = config.ShowRemainingTime && duration <= 0;
+        var digits = unknown ? "--:--" : $"{total / 60:00}:{total % 60:00}";
+        if (shaded)
+        {
+            var signed = config.ShowRemainingTime && !unknown;
+            var label = signed ? "-" + digits : digits;
+            var textPos = origin + new Vector2(signed ? 129 : 134, 4) * scale;
+            if (!SkinTextRenderer.DrawText(this.plugin.CurrentSkin, label, textPos, 30 * scale, scale))
+                DrawDisplayText(textPos, size, label);
+        }
+        else
+        {
+            if (config.ShowRemainingTime && !unknown)
+                SkinTextRenderer.DrawText(this.plugin.CurrentSkin, "-", origin + new Vector2(40, 30) * scale, 6 * scale, scale);
+            if (unknown)
+                SkinTextRenderer.DrawText(this.plugin.CurrentSkin, digits, origin + new Vector2(53, 30) * scale, 30 * scale, scale);
+            else
+                this.DrawTimerLabel(origin, scale, digits);
+        }
     }
 
     private void DrawTransport(Vector2 origin, float scale)
@@ -606,20 +562,8 @@ public sealed class PlayerWindow : Window
         {
             var thumbWidth = 29 * scale;
             var thumbX = pos.X + Math.Clamp(progress, 0, 1) * Math.Max(0, size.X - thumbWidth);
-            var thumbSprite = ImGui.IsMouseDown(ImGuiMouseButton.Left) && ImGui.IsMouseHoveringRect(pos, pos + size)
-                ? "MAIN_POSITION_SLIDER_THUMB_SELECTED"
-                : "MAIN_POSITION_SLIDER_THUMB";
-            SkinRenderer.DrawSprite(this.plugin.CurrentSkin, thumbSprite, new Vector2(thumbX, pos.Y), new Vector2(29, 10) * scale);
+            SkinRenderer.DrawSprite(this.plugin.CurrentSkin, "MAIN_POSITION_SLIDER_THUMB", new Vector2(thumbX, pos.Y), new Vector2(29, 10) * scale);
         }
-
-        ImGui.SetCursorScreenPos(pos);
-        if (ImGui.InvisibleButton("##position", size) && duration > 0)
-        {
-            var local = Math.Clamp((ImGui.GetIO().MousePos.X - pos.X) / size.X, 0, 1);
-            this.controller.SetEstimatedSeek(local * duration);
-        }
-        if (this.plugin.Configuration.ShowHoverHints && ImGui.IsItemHovered())
-            ImGui.SetTooltip(duration > 0 ? "Seek track" : "Track duration unknown");
     }
 
     private void DrawHorizontalSlider(
@@ -686,7 +630,7 @@ public sealed class PlayerWindow : Window
         if (this.plugin.Configuration.LastAppliedAtUtc == default)
             return 0;
 
-        var elapsed = this.plugin.Configuration.EstimatedSeekOffsetSeconds + (DateTime.UtcNow - this.plugin.Configuration.LastAppliedAtUtc).TotalSeconds;
+        var elapsed = (DateTime.UtcNow - this.plugin.Configuration.LastAppliedAtUtc).TotalSeconds;
         if (duration > 0)
             elapsed = Math.Min(elapsed, duration);
 
@@ -710,9 +654,9 @@ public sealed class PlayerWindow : Window
         bool hovered;
         if (this.plugin.Configuration.MainWindowShade)
         {
-            // In shade mode the bar is one row tall; grab it by the title/time display
-            // area, away from the menu button, transport controls, seek bar and window buttons.
-            hovered = IsInRect(mouse, origin + new Vector2(16, 0) * scale, origin + new Vector2(165, 14) * scale);
+            // In shade mode the bar is one row tall; grab it by the title display
+            // area, away from the menu button, clock, transport controls, progress bar and window buttons.
+            hovered = IsInRect(mouse, origin + new Vector2(16, 0) * scale, origin + new Vector2(128, 14) * scale);
         }
         else
         {
@@ -722,6 +666,7 @@ public sealed class PlayerWindow : Window
                 || IsInRect(mouse, origin + new Vector2(16, 0) * scale, origin + new Vector2(252, 14) * scale);
         }
 
+        hovered &= ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows);
         if (hovered)
         {
             ImGui.SetMouseCursor(ImGuiMouseCursor.ResizeAll);
@@ -737,16 +682,6 @@ public sealed class PlayerWindow : Window
 
         if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
             this.draggingTitlebar = false;
-
-        if (!this.draggingTitlebar)
-            return;
-
-        // Position is applied in PreDraw from the live cursor; just persist it here. The
-        // playlist follows the player's actual rendered position via the DockTo in Draw, so
-        // both stay in sync and track the cursor without a frame of lag.
-        this.ThrottledSavePosition(SkinHelper.ClampToScreen(
-            mouse - this.dragOffset,
-            SkinHelper.ScreenSize(this.plugin.Configuration, this.CurrentSize)));
     }
 
     /// <summary>Recentre on the next frame, where the viewport geometry is available.</summary>
@@ -813,8 +748,7 @@ public sealed class PlayerWindow : Window
         // Hold the current track an extra "track gap" past its end before advancing, so the
         // next track's Penumbra/Mare sync lands after this one has finished for everyone.
         var threshold = duration + Math.Max(0, this.plugin.Configuration.TrackGapSeconds);
-        var rawElapsed = this.plugin.Configuration.EstimatedSeekOffsetSeconds
-            + (DateTime.UtcNow - this.plugin.Configuration.LastAppliedAtUtc).TotalSeconds;
+        var rawElapsed = (DateTime.UtcNow - this.plugin.Configuration.LastAppliedAtUtc).TotalSeconds;
 
         if (rawElapsed < threshold)
         {

@@ -49,12 +49,21 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Show hover explanations for controls in the player and playlist windows.</summary>
     public bool ShowHoverHints { get; set; } = true;
 
-    /// <summary>
-    /// Hide the tempo/key/length tags playlist editors append to option names. Display only;
-    /// the stored option name is never rewritten. Off by default so existing playlists keep
-    /// looking the way their owner already knows them.
-    /// </summary>
-    public bool HideTrackMetadata { get; set; }
+    private TrackNameTags? hiddenTrackNameTags;
+
+    /// <summary>Tags to hide when displaying Penumbra option names.</summary>
+    public TrackNameTags HiddenTrackNameTags
+    {
+        get => this.hiddenTrackNameTags.GetValueOrDefault();
+        set => this.hiddenTrackNameTags = value;
+    }
+
+    // Read the old combined setting when the config has no per-tag preference.
+    [Newtonsoft.Json.JsonProperty("HideTrackMetadata")]
+    private bool LegacyHideTrackMetadata
+    {
+        set => this.hiddenTrackNameTags ??= value ? TrackNameTags.All : TrackNameTags.None;
+    }
 
     /// <summary>Also publish xivAMP status updates through Dalamud's configured chat channel.</summary>
     public bool ShowStatusMessagesInEchoChat { get; set; }
@@ -63,7 +72,15 @@ public sealed class Configuration : IPluginConfiguration
 
     public float SkinScale { get; set; } = 1.0f;
 
+    public bool DoubleOtherWindowSizes { get; set; }
+
     public bool PlaylistWindowVisible { get; set; } = true;
+
+    public bool ShowPlaylistLibrary { get; set; } = true;
+
+    public bool ShowPlaylistQueue { get; set; } = true;
+
+    public bool ShowPlaylistHistory { get; set; } = true;
 
     /// <summary>When docked, the playlist snaps below the main window; when not, it's free.</summary>
     public bool PlaylistDocked { get; set; } = true;
@@ -114,7 +131,7 @@ public sealed class Configuration : IPluginConfiguration
 
     public DateTime LastAppliedAtUtc { get; set; }
 
-    public double EstimatedSeekOffsetSeconds { get; set; }
+    public bool ShowRemainingTime { get; set; }
 
     public bool ShuffleEnabled { get; set; }
 
@@ -129,7 +146,11 @@ public sealed class Configuration : IPluginConfiguration
 
     public int CurrentIndex { get; set; } = -1;
 
+    public List<SetFolder> Folders { get; set; } = [];
+
     public List<PlaylistEntry> Playlist { get; set; } = [];
+
+    public List<PlayedTrack> PlayHistory { get; set; } = [];
 
     public List<PlaylistPreset> SavedPlaylists { get; set; } = [];
 

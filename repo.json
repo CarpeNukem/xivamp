@@ -3,8 +3,8 @@
     "Author": "Carpe Nukem",
     "Name": "xivAMP",
     "InternalName": "xivAMP",
-    "AssemblyVersion": "1.2.0.0",
-    "TestingAssemblyVersion": "1.2.0.0",
+    "AssemblyVersion": "1.3.0.0",
+    "TestingAssemblyVersion": "1.3.0.0",
     "Punchline": "Winamp-inspired Penumbra playlist switching for syncshell DJing.",
     "Description": "Plan and perform Penumbra music-option playlists with Winamp-style controls - skinnable .wsz UI, playlist, window-shade modes and spectrum analyzer. Use /xivamp to open the player.",
     "ApplicableVersion": "any",
@@ -24,8 +24,8 @@
       "utility"
     ],
     "DownloadCount": 0,
-    "DownloadLinkInstall": "https://github.com/CarpeNukem/xivamp/releases/download/v1.2.0/latest.zip",
-    "DownloadLinkUpdate": "https://github.com/CarpeNukem/xivamp/releases/download/v1.2.0/latest.zip",
-    "DownloadLinkTesting": "https://github.com/CarpeNukem/xivamp/releases/download/v1.2.0/latest.zip"
+    "DownloadLinkInstall": "https://github.com/CarpeNukem/xivamp/releases/download/v1.3.0/latest.zip",
+    "DownloadLinkUpdate": "https://github.com/CarpeNukem/xivamp/releases/download/v1.3.0/latest.zip",
+    "DownloadLinkTesting": "https://github.com/CarpeNukem/xivamp/releases/download/v1.3.0/latest.zip"
   }
 ]

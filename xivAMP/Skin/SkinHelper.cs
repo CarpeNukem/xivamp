@@ -15,6 +15,12 @@ public static class SkinHelper
     public static float SkinScale(Configuration config)
         => Math.Clamp(config.SkinScale <= 0 ? 1.0f : config.SkinScale, 1.0f, 3.0f);
 
+    public static float OtherWindowScale(Configuration config)
+        => config.DoubleOtherWindowSizes ? 2f : 1f;
+
+    public static float OtherWindowScreenScale(Configuration config)
+        => OtherWindowScale(config) * GlobalScale();
+
     /// <summary>
     /// Window size for a skinned window. Dalamud's windowing system multiplies Window.Size by
     /// <see cref="ImGuiHelpers.GlobalScale"/> (the user's global font/UI scale), but the skin
@@ -34,20 +40,51 @@ public static class SkinHelper
         => size * SkinScale(config);
 
     /// <summary>
-    /// Keep a skinned window reachable. Its painted titlebar is the only drag handle, so a
-    /// position that pushes the titlebar off-screen strands the window with no way to grab
-    /// it back. Overhanging the right, left and bottom edges stays allowed (Winamp lets you
-    /// park a window half off), but the top edge can never go above the work area and a
-    /// grabbable strip of titlebar always stays horizontally on screen.
+    /// Keep the titlebar reachable on any monitor available to Dalamud, or inside the
+    /// game viewport when multi-monitor windows are disabled.
     /// </summary>
-    public static Vector2 ClampToScreen(Vector2 position, Vector2 screenSize)
+    public static Vector2 ClampToScreen(Vector2 position, Vector2 screenSize, bool keepInsideGame = false)
     {
+        if ((ImGui.GetIO().ConfigFlags & ImGuiConfigFlags.ViewportsEnable) != 0)
+        {
+            var monitors = ImGui.GetPlatformIO().Monitors;
+            var nearest = position;
+            var nearestDistance = float.PositiveInfinity;
+            for (var index = 0; index < monitors.Size; index++)
+            {
+                var monitor = monitors[index];
+                if (monitor.WorkSize.X <= 0 || monitor.WorkSize.Y <= 0)
+                    continue;
+
+                var candidate = ClampToWorkArea(position, screenSize, monitor.WorkPos, monitor.WorkSize, false);
+                var distance = Vector2.DistanceSquared(position, candidate);
+                if (distance == 0)
+                    return position;
+
+                if (distance < nearestDistance)
+                {
+                    nearest = candidate;
+                    nearestDistance = distance;
+                }
+            }
+
+            if (nearestDistance < float.PositiveInfinity)
+                return nearest;
+        }
+
         var viewport = ImGui.GetMainViewport();
-        var min = viewport.WorkPos;
-        var max = viewport.WorkPos + viewport.WorkSize;
-        if (max.X <= min.X || max.Y <= min.Y)
+        return ClampToWorkArea(position, screenSize, viewport.WorkPos, viewport.WorkSize, keepInsideGame);
+    }
+
+    private static Vector2 ClampToWorkArea(Vector2 position, Vector2 screenSize, Vector2 min, Vector2 workSize, bool keepInside)
+    {
+        if (workSize.X <= 0 || workSize.Y <= 0)
             return position;
 
+        if (keepInside)
+            return Vector2.Clamp(position, min, min + Vector2.Max(Vector2.Zero, workSize - screenSize));
+
+        var max = min + workSize;
         // Never demand more visible width than the window actually has.
         var grab = MathF.Min(GrabMargin, MathF.Max(1, screenSize.X));
         var left = min.X - MathF.Max(0, screenSize.X - grab);

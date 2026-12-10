@@ -11,9 +11,9 @@ namespace xivAMP.Windows;
 /// </summary>
 internal static class WindowStatusFooter
 {
-    internal const float Height = 22;
-    internal const float Gap = 5;
-    internal const float ReservedHeight = Height + Gap;
+    internal static float Height => 22 * SkinnedPanel.Scale;
+    internal static float Gap => 5 * SkinnedPanel.Scale;
+    internal static float ReservedHeight => Height + Gap;
 
     private static readonly TimeSpan TransientLifetime = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan WarningLifetime = TimeSpan.FromSeconds(12);
@@ -34,12 +34,13 @@ internal static class WindowStatusFooter
         var accent = NoticeColor(colors.WindowText, colors.Divider, notice.Severity);
         drawList.AddRectFilled(min, max, ImGui.GetColorU32(colors.ItemBackground));
         drawList.AddRect(min, max, ImGui.GetColorU32(colors.Divider));
-        drawList.AddRectFilled(min + Vector2.One, new Vector2(min.X + 4, max.Y - 1), ImGui.GetColorU32(accent));
+        var scale = SkinnedPanel.Scale;
+        drawList.AddRectFilled(min + new Vector2(scale), new Vector2(min.X + 4 * scale, max.Y - scale), ImGui.GetColorU32(accent));
 
         var label = $"{Prefix(notice.Severity)}  {notice.Message}";
-        var availableWidth = MathF.Max(1, width - 14);
+        var availableWidth = MathF.Max(1, width - 14 * scale);
         var shown = Ellipsize(label, availableWidth);
-        var textPosition = min + new Vector2(9, MathF.Max(1, (Height - ImGui.GetTextLineHeight()) * 0.5f - 1));
+        var textPosition = min + new Vector2(9 * scale, MathF.Max(scale, (Height - ImGui.GetTextLineHeight()) * 0.5f - scale));
         drawList.AddText(textPosition, ImGui.GetColorU32(colors.WindowText), shown);
 
         if (ImGui.IsItemHovered() && !string.Equals(shown, label, StringComparison.Ordinal))

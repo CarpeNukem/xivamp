@@ -5,6 +5,26 @@ namespace xivAMP.Tests;
 public sealed class PlaylistFormatTests
 {
     [Theory]
+    [InlineData(0, "0:00")]
+    [InlineData(3723, "1:02:03")]
+    [InlineData(36000, "10:00:00")]
+    [InlineData(90123, "25:02:03")]
+    public void FormatDurationUsesTotalHours(double seconds, string expected)
+        => Assert.Equal(expected, PlaylistFormat.FormatDuration(seconds));
+
+    [Theory]
+    [InlineData(100, 16508, "100 tr", "4:35:08")]
+    [InlineData(100, 38108, "100 tr", "10:35:08")]
+    [InlineData(10000000, 38108, "10000000", "10:35:08")]
+    public void PlaylistSummaryKeepsFullDurationAndGap(int count, double seconds, string trackCount, string duration)
+    {
+        var summary = PlaylistFormat.FormatPlaylistSummary(count, seconds, 18);
+        Assert.Equal(18, summary.Length);
+        Assert.Equal(trackCount + duration.PadLeft(18 - trackCount.Length), summary);
+        Assert.EndsWith("  " + duration, summary);
+    }
+
+    [Theory]
     [InlineData("Track title (00:09:42)", 582)]
     [InlineData("Track title 4:07", 247)]
     [InlineData("Mix 2026 [1:02:03]", 3723)]
@@ -74,6 +94,9 @@ public sealed class PlaylistFormatTests
     [InlineData(
         "Paul van Dyk, Aly & Fila - Is This Only a Dream_ (A Dreamstate Anthem) (142 BPM) [A#m] (00:04:03)",
         "Paul van Dyk, Aly & Fila - Is This Only a Dream_ (A Dreamstate Anthem)")]
+    [InlineData("Artist - Title (128 BPM) [9A Em] (00:04:05)", "Artist - Title")]
+    [InlineData("Artist - Title [12B]", "Artist - Title")]
+    [InlineData("Artist - Title [1A Abm]", "Artist - Title")]
     public void StripTrackMetadataRemovesEditorTags(string value, string expected)
     {
         Assert.Equal(expected, PlaylistFormat.StripTrackMetadata(value));
@@ -83,9 +106,48 @@ public sealed class PlaylistFormatTests
     [InlineData("Ferry Tayle - Lost In Dreams (UnKonscious 2024 Anthem)")]
     [InlineData("CIRCA96 - Electronic Malfunction - Extended Mix")]
     [InlineData("Some Track (Power Glove Remix)")]
+    [InlineData("Artist - Title [Live Set]")]
+    [InlineData("Artist - Title [13A Em]")]
     public void StripTrackMetadataKeepsTitleParentheses(string value)
     {
         Assert.Equal(value, PlaylistFormat.StripTrackMetadata(value));
+    }
+
+    [Fact]
+    public void TryMatchRenamedOptionFindsTheOptionAfterTagsWereAdded()
+    {
+        string[] options = ["Off", "Artist - Title (142 BPM) (00:04:18)", "Other - Song (99 BPM) (00:03:19)"];
+
+        Assert.True(PlaylistFormat.TryMatchRenamedOption("Artist - Title", options, out var match));
+        Assert.Equal("Artist - Title (142 BPM) (00:04:18)", match);
+    }
+
+    [Fact]
+    public void TryMatchRenamedOptionFindsTheOptionAfterTagsWereRemoved()
+    {
+        string[] options = ["Off", "Artist - Title"];
+
+        Assert.True(PlaylistFormat.TryMatchRenamedOption("Artist - Title (142 BPM) [8A Am] (00:04:18)", options, out var match));
+        Assert.Equal("Artist - Title", match);
+    }
+
+    [Fact]
+    public void TryMatchRenamedOptionRefusesAmbiguousMatches()
+    {
+        string[] options = ["Artist - Title (142 BPM) (00:04:18)", "Artist - Title (128 BPM) (00:05:00)"];
+
+        Assert.False(PlaylistFormat.TryMatchRenamedOption("Artist - Title", options, out _));
+    }
+
+    [Theory]
+    [InlineData("Artist - Title (142 BPM) (00:04:18)")]
+    [InlineData("Completely different")]
+    [InlineData("")]
+    public void TryMatchRenamedOptionIgnoresExactAndUnrelatedNames(string optionName)
+    {
+        string[] options = ["Off", "Artist - Title (142 BPM) (00:04:18)"];
+
+        Assert.False(PlaylistFormat.TryMatchRenamedOption(optionName, options, out _));
     }
 
     [Fact]
@@ -95,22 +157,43 @@ public sealed class PlaylistFormatTests
         Assert.Equal("(140 BPM)", PlaylistFormat.StripTrackMetadata("(140 BPM)"));
     }
 
-    [Fact]
-    public void PresentNameOnlyStripsWhenThePreferenceIsOn()
+    [Theory]
+    [InlineData(TrackNameTags.None, "Nikolauss - Dreamfire (140 BPM) [12B E] (00:04:26)")]
+    [InlineData(TrackNameTags.Bpm, "Nikolauss - Dreamfire [12B E] (00:04:26)")]
+    [InlineData(TrackNameTags.Key, "Nikolauss - Dreamfire (140 BPM) (00:04:26)")]
+    [InlineData(TrackNameTags.Length, "Nikolauss - Dreamfire (140 BPM) [12B E]")]
+    [InlineData(TrackNameTags.Bpm | TrackNameTags.Key, "Nikolauss - Dreamfire (00:04:26)")]
+    [InlineData(TrackNameTags.Bpm | TrackNameTags.Length, "Nikolauss - Dreamfire [12B E]")]
+    [InlineData(TrackNameTags.Key | TrackNameTags.Length, "Nikolauss - Dreamfire (140 BPM)")]
+    [InlineData(TrackNameTags.All, "Nikolauss - Dreamfire")]
+    public void PresentNameHidesOnlySelectedTags(TrackNameTags hiddenTags, string expected)
     {
-        const string raw = "Nikolauss - Dreamfire (140 BPM) [E] (00:04:26)";
-        var original = PlaylistFormat.HideTrackMetadata;
+        const string raw = "Nikolauss - Dreamfire (140 BPM) [12B E] (00:04:26)";
+        var original = PlaylistFormat.HiddenTrackNameTags;
         try
         {
-            PlaylistFormat.HideTrackMetadata = false;
-            Assert.Equal(raw, PlaylistFormat.PresentName(raw));
-
-            PlaylistFormat.HideTrackMetadata = true;
-            Assert.Equal("Nikolauss - Dreamfire", PlaylistFormat.PresentName(raw));
+            PlaylistFormat.HiddenTrackNameTags = hiddenTags;
+            Assert.Equal(expected, PlaylistFormat.PresentName(raw));
         }
         finally
         {
-            PlaylistFormat.HideTrackMetadata = original;
+            PlaylistFormat.HiddenTrackNameTags = original;
+        }
+    }
+
+    [Fact]
+    public void HidingAnAbsentTagKeepsTheNameVerbatim()
+    {
+        const string raw = "- Nikolauss  [E] -";
+        var original = PlaylistFormat.HiddenTrackNameTags;
+        try
+        {
+            PlaylistFormat.HiddenTrackNameTags = TrackNameTags.Bpm;
+            Assert.Equal(raw, PlaylistFormat.PresentName(raw));
+        }
+        finally
+        {
+            PlaylistFormat.HiddenTrackNameTags = original;
         }
     }
 
@@ -123,10 +206,10 @@ public sealed class PlaylistFormatTests
             OptionName = "Nikolauss - Dreamfire (140 BPM) [E] (00:04:26)",
         };
 
-        var original = PlaylistFormat.HideTrackMetadata;
+        var original = PlaylistFormat.HiddenTrackNameTags;
         try
         {
-            PlaylistFormat.HideTrackMetadata = true;
+            PlaylistFormat.HiddenTrackNameTags = TrackNameTags.All;
 
             Assert.Equal("Nikolauss - Dreamfire", entry.Label);
 
@@ -138,7 +221,7 @@ public sealed class PlaylistFormatTests
         }
         finally
         {
-            PlaylistFormat.HideTrackMetadata = original;
+            PlaylistFormat.HiddenTrackNameTags = original;
         }
     }
 
@@ -155,10 +238,10 @@ public sealed class PlaylistFormatTests
             OptionName = "Nikolauss - Dreamfire (140 BPM) [E] (00:04:26)",
         };
 
-        var original = PlaylistFormat.HideTrackMetadata;
+        var original = PlaylistFormat.HiddenTrackNameTags;
         try
         {
-            PlaylistFormat.HideTrackMetadata = true;
+            PlaylistFormat.HiddenTrackNameTags = TrackNameTags.All;
 
             var systemTextJson = System.Text.Json.JsonSerializer.Serialize(entry);
             var newtonsoft = Newtonsoft.Json.JsonConvert.SerializeObject(entry);
@@ -172,7 +255,7 @@ public sealed class PlaylistFormatTests
         }
         finally
         {
-            PlaylistFormat.HideTrackMetadata = original;
+            PlaylistFormat.HiddenTrackNameTags = original;
         }
     }
 
@@ -210,16 +293,16 @@ public sealed class PlaylistFormatTests
             DisplayName = "Opener (140 BPM)",
         };
 
-        var original = PlaylistFormat.HideTrackMetadata;
+        var original = PlaylistFormat.HiddenTrackNameTags;
         try
         {
             // A rename is the user's own wording; hiding tags must not edit it.
-            PlaylistFormat.HideTrackMetadata = true;
+            PlaylistFormat.HiddenTrackNameTags = TrackNameTags.All;
             Assert.Equal("Opener (140 BPM)", entry.Label);
         }
         finally
         {
-            PlaylistFormat.HideTrackMetadata = original;
+            PlaylistFormat.HiddenTrackNameTags = original;
         }
     }
 }

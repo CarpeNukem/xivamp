@@ -46,8 +46,18 @@ internal sealed class PlaylistPresetStorage
             throw new InvalidOperationException("Playlist name cannot be empty.");
 
         var existing = this.FindEntry(preset.Name, preset.SelectedModDirectory);
+        if (existing is { } stored)
+            preset.Folder = stored.Preset.Folder;
         var path = existing?.Path ?? this.UniquePathForName(preset.Name, preset.SelectedModDirectory);
         this.WritePreset(path, preset);
+    }
+
+    public void MoveToFolder(string name, string modDirectory, string folder)
+    {
+        var existing = this.FindEntry(name, modDirectory)
+            ?? throw new InvalidOperationException("Saved set no longer exists.");
+        existing.Preset.Folder = folder.Trim();
+        this.WritePreset(existing.Path, existing.Preset);
     }
 
     public bool Delete(string name, string modDirectory)
@@ -217,8 +227,11 @@ internal sealed class PlaylistPresetStorage
         if (string.IsNullOrWhiteSpace(trimmed))
             return null;
 
-        return this.LoadForModWithPaths(modDirectory).FirstOrDefault(entry =>
-            string.Equals(entry.Preset.Name, trimmed, StringComparison.OrdinalIgnoreCase));
+        foreach (var entry in this.LoadForModWithPaths(modDirectory))
+            if (string.Equals(entry.Preset.Name, trimmed, StringComparison.OrdinalIgnoreCase))
+                return entry;
+
+        return null;
     }
 
     private void SaveMigrated(PlaylistPreset preset)
@@ -261,7 +274,10 @@ internal sealed class PlaylistPresetStorage
         preset.SelectedModDirectory ??= string.Empty;
         preset.AnimationModDirectory ??= string.Empty;
         preset.DefaultVisualSetName ??= string.Empty;
+        preset.Folder = preset.Folder?.Trim() ?? string.Empty;
+        preset.Folders ??= [];
         preset.Entries ??= [];
+        SetLayout.NormalizeFolders(preset.Folders, preset.Entries.Count);
         foreach (var entry in preset.Entries)
         {
             entry.OptionGroup ??= string.Empty;
@@ -305,13 +321,13 @@ internal sealed class PlaylistPresetStorage
     private string ScopeDirectory(string modDirectory)
         => Path.Combine(this.PlaylistsDirectory, StorageScope.KeyForMod(modDirectory));
 
-    private static PlaylistPreset ClonePreset(PlaylistPreset preset)
+    internal static PlaylistPreset ClonePreset(PlaylistPreset preset)
     {
         var json = JsonSerializer.Serialize(preset, JsonOptions);
         return JsonSerializer.Deserialize<PlaylistPreset>(json, JsonOptions) ?? new PlaylistPreset();
     }
 
-    private static bool SamePreset(PlaylistPreset left, PlaylistPreset right)
+    internal static bool SamePreset(PlaylistPreset left, PlaylistPreset right)
         => string.Equals(NormalizedJson(left), NormalizedJson(right), StringComparison.Ordinal);
 
     private static bool SamePresetIgnoringName(PlaylistPreset left, PlaylistPreset right)
@@ -344,6 +360,7 @@ internal sealed class PlaylistPresetStorage
     {
         var clone = ClonePreset(preset);
         clone.Name = clone.Name.Trim();
+        clone.Folder = string.Empty;
         clone.SelectedModDirectory = StorageScope.NormalizeModDirectory(clone.SelectedModDirectory);
         clone.AnimationModDirectory = StorageScope.NormalizeModDirectory(clone.AnimationModDirectory);
         return JsonSerializer.Serialize(clone, JsonOptions);

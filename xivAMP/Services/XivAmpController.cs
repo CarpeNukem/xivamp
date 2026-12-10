@@ -8,10 +8,21 @@ public sealed class XivAmpController
     private readonly AudioMetadataService audioMetadata;
     private readonly IPluginLog log;
     private readonly IObjectTable objectTable;
+    internal UpNextQueue UpNext { get; } = new();
+    internal PlayHistory History { get; }
+    internal int LibraryRevision { get; private set; }
+    private PlaylistEntry? pausedEntry;
     private readonly Random random = new();
     private readonly HashSet<string> shuffleHistory = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyList<PenumbraMod> mods = [];
     private IReadOnlyDictionary<string, PenumbraOptionGroup> groups = new Dictionary<string, PenumbraOptionGroup>();
+
+    // Option names per single-selection group, for the per-row availability check the
+    // playlist window makes every frame. Rebuilt whenever <see cref="groups"/> changes.
+    private Dictionary<string, HashSet<string>> availableOptions = new(StringComparer.OrdinalIgnoreCase);
+
+    // Missing tracks skipped on the way to the track ApplyCurrent is about to report.
+    private int pendingSkipCount;
     private bool dataLoaded;
     private string status = "Ready";
     private System.Numerics.Vector3? playbackMovementAnchor;
@@ -26,16 +37,18 @@ public sealed class XivAmpController
     private const float MovementStopDistance = 0.05f;
     private static readonly TimeSpan MovementStopGracePeriod = TimeSpan.FromMilliseconds(750);
 
-    // True while the mod's "on play" emote has already been fired for the current playback
-    // session, so auto-advancing between tracks doesn't restart it. Reset on stop/pause/etc.
-    private bool emoteActive;
+    // Wait for Penumbra to finish redrawing before restoring the selected emote.
+    private ModEmoteTrigger? pendingRedrawEmote;
+    private DateTime replayEmoteAtUtc;
 
     public XivAmpController(Plugin plugin, IPluginLog log, IObjectTable objectTable)
     {
         this.plugin = plugin;
+        this.History = new PlayHistory(plugin.Configuration.PlayHistory);
         this.log = log;
         this.objectTable = objectTable;
         this.audioMetadata = new AudioMetadataService();
+        this.plugin.Penumbra.PlayerRedrawn += this.OnPlayerRedrawn;
         this.NormalizePlaylistEntries();
     }
 
@@ -81,6 +94,36 @@ public sealed class XivAmpController
         return this.groups.TryGetValue(groupName, out var group) && group.IsSingleSelection;
     }
 
+    /// <summary>
+    /// Whether the mod still has this track: its group exists, is single-selection, and
+    /// contains the option. Missing tracks stay in the playlist so the user can see and fix
+    /// them, but playback skips over them.
+    /// </summary>
+    public bool IsEntryAvailable(PlaylistEntry entry)
+    {
+        this.EnsureDataLoaded();
+        return !string.IsNullOrWhiteSpace(entry.OptionGroup)
+            && !string.IsNullOrWhiteSpace(entry.OptionName)
+            && this.availableOptions.TryGetValue(entry.OptionGroup, out var options)
+            && options.Contains(entry.OptionName);
+    }
+
+    /// <summary>The playlist entries the mod no longer has, in playlist order.</summary>
+    public List<PlaylistEntry> MissingEntries()
+        => this.plugin.Configuration.Playlist.Where(entry => !this.IsEntryAvailable(entry)).ToList();
+
+    private void SetGroups(IReadOnlyDictionary<string, PenumbraOptionGroup> value)
+    {
+        this.LibraryRevision++;
+        this.groups = value;
+        this.availableOptions = value.Values
+            .Where(group => group.IsSingleSelection)
+            .ToDictionary(
+                group => group.Name,
+                group => new HashSet<string>(group.Options, StringComparer.OrdinalIgnoreCase),
+                StringComparer.OrdinalIgnoreCase);
+    }
+
     public static bool IsVisualSetDisabled(string name)
         => string.Equals(name, VisualSet.DisabledName, StringComparison.Ordinal);
 
@@ -106,7 +149,7 @@ public sealed class XivAmpController
 
         var previousSource = this.EmoteSourceModDirectory;
         // Allow the new animation's emote to fire on the next play.
-        this.emoteActive = false;
+        this.StopPlaybackEmotes();
         this.plugin.Configuration.AnimationModDirectory = directory;
         this.ClearVisualSelectionIfSourceChanged(previousSource);
         this.MarkActivePlaylistModified();
@@ -120,7 +163,7 @@ public sealed class XivAmpController
 
         var previousSource = this.EmoteSourceModDirectory;
         this.plugin.Configuration.DualSourceMode = enabled;
-        this.emoteActive = false;
+        this.StopPlaybackEmotes();
         this.ClearVisualSelectionIfSourceChanged(previousSource);
         this.MarkActivePlaylistModified();
         this.plugin.Save();
@@ -136,12 +179,17 @@ public sealed class XivAmpController
 
     /// <summary>
     /// The playlist entry that is actually applied/playing (which can differ from
-    /// <see cref="CurrentEntry"/> â€” a single click changes the selection without applying).
+    /// <see cref="CurrentEntry"/> — a single click changes the selection without applying).
     /// </summary>
     public PlaylistEntry? AppliedEntry()
     {
+        if (this.plugin.Configuration.IsPaused)
+            return this.pausedEntry;
         if (string.IsNullOrWhiteSpace(this.plugin.Configuration.LastAppliedOptionName))
             return null;
+
+        if (this.UpNext.ActiveRequest is { } request && this.IsAppliedEntry(request))
+            return request;
 
         return this.plugin.Configuration.Playlist.FirstOrDefault(entry => this.IsEntryIdentity(
             entry,
@@ -174,7 +222,6 @@ public sealed class XivAmpController
         if (string.IsNullOrWhiteSpace(this.plugin.Configuration.LastAppliedOptionName)
             && string.IsNullOrWhiteSpace(this.plugin.Configuration.LastAppliedOptionGroup)
             && this.plugin.Configuration.LastAppliedAtUtc == default
-            && this.plugin.Configuration.EstimatedSeekOffsetSeconds == 0
             && !this.plugin.Configuration.IsPaused
             && !this.plugin.Configuration.IsStopped)
         {
@@ -194,7 +241,7 @@ public sealed class XivAmpController
         {
             this.Status = modsResult.Error;
             this.mods = [];
-            this.groups = new Dictionary<string, PenumbraOptionGroup>();
+            this.SetGroups(new Dictionary<string, PenumbraOptionGroup>());
             this.dataLoaded = true;
             return;
         }
@@ -257,10 +304,12 @@ public sealed class XivAmpController
         if (!this.ResetActiveTrack("Reset previous mod option.", false))
             return false;
 
+        this.UpNext.Clear();
         this.shuffleHistory.Clear();
         this.ClearActivePlaylistPreset();
         this.plugin.Configuration.SelectedModDirectory = directory;
         this.plugin.Configuration.SelectedOptionGroup = string.Empty;
+        this.plugin.Configuration.Folders.Clear();
         this.plugin.Configuration.Playlist.Clear();
         this.plugin.Configuration.CurrentIndex = -1;
         this.ClearVisualSelectionIfSourceChanged(previousSource);
@@ -275,6 +324,7 @@ public sealed class XivAmpController
         if (StorageScope.SameMod(previousSource, this.EmoteSourceModDirectory))
             return;
 
+        this.UpNext.SetVisualSet(null);
         this.plugin.Configuration.DefaultVisualSetName = string.Empty;
         foreach (var entry in this.plugin.Configuration.Playlist)
         {
@@ -313,17 +363,19 @@ public sealed class XivAmpController
         this.plugin.Save();
     }
 
-    public void ApplyRelative(int delta)
+    /// <param name="fromIndex">
+    /// Step from this row instead of the playing track. Used when the user picked a row
+    /// that turned out to be missing, so the skip continues from where they pointed.
+    /// </param>
+    public void ApplyRelative(int delta, int? fromIndex = null)
     {
         var playlist = this.plugin.Configuration.Playlist;
-        if (playlist.Count == 0)
-        {
-            this.Status = "Playlist is empty.";
-            return;
-        }
-
         var baseIndex = -1;
-        if (!string.IsNullOrWhiteSpace(this.plugin.Configuration.LastAppliedOptionName))
+        if (fromIndex is { } explicitIndex)
+        {
+            baseIndex = explicitIndex;
+        }
+        else if (!string.IsNullOrWhiteSpace(this.plugin.Configuration.LastAppliedOptionName))
         {
             baseIndex = playlist.FindIndex(entry =>
                 this.IsEntryIdentity(
@@ -332,96 +384,273 @@ public sealed class XivAmpController
                     this.plugin.Configuration.LastAppliedOptionName));
         }
 
-        if (baseIndex < 0)
+        if (baseIndex < 0 && this.UpNext.ActiveRequest is null)
             baseIndex = this.plugin.Configuration.CurrentIndex;
 
+        // Tracks the mod no longer has are skipped, never landed on: a missing track
+        // mid-set must not stop the music. If nothing is playable the set ends instead.
+        var useQueue = delta > 0 && fromIndex is null;
+        if (useQueue)
+        {
+            while (this.UpNext.Pending.Count > 0)
+            {
+                var request = this.UpNext.Pending[0];
+                if (this.IsEntryAvailable(request))
+                {
+                    this.StartQueuedRequest(request);
+                    return;
+                }
+
+                this.UpNext.Remove(request);
+                this.pendingSkipCount++;
+            }
+        }
+
+        if (playlist.Count == 0)
+        {
+            this.EndPlaylist("End of playlist.", StatusNoticeSeverity.Info);
+            return;
+        }
+
+        var requestsOnly = this.QueueOnlyTracks();
+        bool InRotation(PlaylistEntry entry) => !requestsOnly.Contains(entry) && this.IsEntryAvailable(entry);
+        var playable = 0;
+        for (var i = 0; i < playlist.Count; i++)
+        {
+            if (InRotation(playlist[i]))
+                playable++;
+        }
+
+        if (playable == 0)
+        {
+            this.EndPlaylist(requestsOnly.Count > 0 ? "End of set. No available tracks outside queue-only folders."
+                : "No playable tracks - every track is missing from the mod.", requestsOnly.Count > 0 ? StatusNoticeSeverity.Info : StatusNoticeSeverity.Warning);
+            return;
+        }
+
+        var newTraversal = !useQueue;
         int next;
+        var skipped = 0;
         if (this.plugin.Configuration.ShuffleEnabled)
         {
             // Play every track once before any repeats (Winamp-style play-through).
             var unplayed = new List<int>();
             for (var i = 0; i < playlist.Count; i++)
             {
-                if (i != baseIndex && !this.shuffleHistory.Contains(EntryKey(playlist[i].OptionGroup, playlist[i].OptionName)))
+                if (i != baseIndex
+                    && InRotation(playlist[i])
+                    && !this.shuffleHistory.Contains(EntryKey(playlist[i].OptionGroup, playlist[i].OptionName)))
+                {
                     unplayed.Add(i);
+                }
             }
 
             if (unplayed.Count == 0)
             {
                 if (!this.plugin.Configuration.RepeatEnabled)
                 {
-                    this.Status = "End of playlist.";
                     this.shuffleHistory.Clear();
-                    this.StopPlaybackEmotes();
-                    this.ClearAppliedState();
-                    this.plugin.Save();
+                    this.EndPlaylist("End of playlist.", StatusNoticeSeverity.Info);
                     return;
                 }
 
                 // Repeat on: start a new shuffle round.
+                newTraversal = true;
                 this.shuffleHistory.Clear();
                 for (var i = 0; i < playlist.Count; i++)
                 {
-                    if (i != baseIndex)
+                    if (i != baseIndex && InRotation(playlist[i]))
                         unplayed.Add(i);
                 }
             }
 
             next = unplayed.Count == 0
-                ? Math.Max(0, baseIndex)
+                ? playlist.FindIndex(InRotation)
                 : unplayed[this.random.Next(unplayed.Count)];
         }
         else
         {
-            var raw = baseIndex < 0 ? 0 : baseIndex + delta;
-            if (!this.plugin.Configuration.RepeatEnabled && (raw < 0 || raw >= playlist.Count))
+            var found = this.UpNext.FindSequential(playlist, baseIndex, delta, this.plugin.Configuration.RepeatEnabled,
+                this.IsEntryAvailable, ref newTraversal, out skipped, requestsOnly);
+            if (found is null)
             {
-                this.Status = "End of playlist.";
-                this.StopPlaybackEmotes();
-                this.ClearAppliedState();
-                this.plugin.Save();
+                this.EndPlaylist(
+                    skipped > 0 ? $"End of playlist ({skipped} missing track{(skipped == 1 ? string.Empty : "s")} skipped)." : "End of playlist.",
+                    StatusNoticeSeverity.Info);
                 return;
             }
 
-            next = (raw + playlist.Count) % playlist.Count;
+            next = found.Value;
         }
 
+        this.pendingSkipCount += skipped;
         this.plugin.Configuration.CurrentIndex = next;
         this.plugin.Save();
-        this.ApplyCurrent();
+        if (this.TryApplyEntry(playlist[next]))
+        {
+            if (newTraversal)
+                this.UpNext.ResetTraversal();
+            else
+                this.UpNext.ResumeSet();
+        }
     }
 
-    public void ApplyCurrent()
+    internal (PlaylistEntry? Track, bool Shuffle) PreviewQueueResume(PlaylistEntry? playing)
     {
-        var entry = this.CurrentEntry();
+        var config = this.plugin.Configuration;
+        var playlist = config.Playlist;
+        var requestsOnly = this.QueueOnlyTracks();
+        if (config.ShuffleEnabled)
+        {
+            var pendingKeys = this.UpNext.Pending.Where(this.IsEntryAvailable)
+                .Select(entry => EntryKey(entry.OptionGroup, entry.OptionName))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var canShuffle = playlist.Any(entry =>
+            {
+                if (requestsOnly.Contains(entry) || !this.IsEntryAvailable(entry))
+                    return false;
+                var key = EntryKey(entry.OptionGroup, entry.OptionName);
+                return config.RepeatEnabled || (!pendingKeys.Contains(key) && !this.shuffleHistory.Contains(key));
+            });
+            return (null, canShuffle);
+        }
+
+        // A request interrupts the applied track, even if a different set row is selected.
+        var current = playing is null ? -1 : playlist.IndexOf(playing);
+        var next = this.UpNext.PreviewSequentialResume(playlist, current, config.RepeatEnabled, this.IsEntryAvailable, requestsOnly);
+        return (next is { } index ? playlist[index] : null, false);
+    }
+
+    private HashSet<PlaylistEntry> QueueOnlyTracks()
+    {
+        var config = this.plugin.Configuration;
+        return config.Folders.Where(folder => folder.QueueOnly)
+            .SelectMany(folder => config.Playlist.Skip(folder.Start).Take(folder.Count)).ToHashSet();
+    }
+
+    internal void PlayQueuedTrackNow(PlaylistEntry request)
+    {
+        if (!this.UpNext.Pending.Contains(request))
+            return;
+
+        if (!this.IsEntryAvailable(request))
+        {
+            this.UpdateStatus($"Cannot play {request.Label}. The track is missing from the mod.", StatusNoticeSeverity.Warning);
+            return;
+        }
+
+        this.UpNext.Enqueue([request], playNext: true);
+        this.StartQueuedRequest(request);
+    }
+
+    private void StartQueuedRequest(PlaylistEntry request)
+    {
+        var previous = this.AppliedEntry();
+        var playlist = this.plugin.Configuration.Playlist;
+        var setIndex = playlist.FindIndex(entry => PlaylistFormat.IsEntryIdentity(entry, request.OptionGroup, request.OptionName));
+        var target = setIndex >= 0 ? playlist[setIndex] : request;
+        var visuals = this.UpNext.VisualSetFor(this.EmoteSourceModDirectory);
+        if (!this.TryApplyEntry(target, queueVisuals: visuals))
+            return;
+
+        this.UpNext.RequestStarted(target, previous, visuals);
+        if (setIndex >= 0)
+        {
+            this.plugin.Configuration.CurrentIndex = setIndex;
+            this.plugin.Save();
+        }
+    }
+
+    private void EndPlaylist(string status, StatusNoticeSeverity severity)
+    {
+        this.UpNext.ResetTraversal();
+        this.pendingSkipCount = 0;
+        this.StopPlaybackEmotes();
+        if (this.objectTable.LocalPlayer is { } player)
+        {
+            var restore = this.plugin.Penumbra.RestoreQueueVisuals((int)player.ObjectIndex);
+            if (!restore.Success)
+            {
+                status = restore.Error;
+                severity = StatusNoticeSeverity.Warning;
+            }
+        }
+        this.ClearAppliedState();
+        this.plugin.Save();
+        this.UpdateStatus(status, severity);
+    }
+
+    public void ApplyCurrent(bool resumePaused = false)
+    {
+        var entry = resumePaused && this.plugin.Configuration.IsPaused
+            ? this.pausedEntry ?? this.CurrentEntry()
+            : this.CurrentEntry() ?? this.pausedEntry;
+        if (entry is null && this.UpNext.Pending.Count > 0)
+        {
+            this.ApplyRelative(1);
+            return;
+        }
+        var continuing = this.plugin.Configuration.IsPaused && entry == this.pausedEntry;
+        var visuals = entry == this.UpNext.ActiveRequest ? this.UpNext.ActiveRequestVisualSet : null;
+        if (!this.TryApplyEntry(entry, recordPlay: !continuing, queueVisuals: visuals) || entry is null)
+            return;
+
+        this.UpNext.Remove(entry);
+        if (entry != this.UpNext.ActiveRequest)
+            this.UpNext.ResetTraversal();
+    }
+
+    private bool TryApplyEntry(PlaylistEntry? entry, bool recordPlay = true, VisualSet? queueVisuals = null)
+    {
+        // Consume the skip tally up front so an early return never leaks it into the
+        // status of some later, unrelated play.
+        var skippedMissing = this.pendingSkipCount;
+        this.pendingSkipCount = 0;
+
         if (entry is null)
         {
             this.Status = "No playlist entry selected.";
-            return;
+            return false;
         }
 
-        if (!this.TryGetMusicGroup(entry.OptionGroup, out var musicGroup)
-            || !musicGroup.Options.Contains(entry.OptionName, StringComparer.OrdinalIgnoreCase))
+        if (!this.TryGetMusicGroup(entry.OptionGroup, out var musicGroup))
+            return false;
+
+        // The mod may have renamed its options since this playlist was saved (playlist
+        // editors add tempo/length tags). Try the rename match before giving up.
+        if (!musicGroup.Options.Contains(entry.OptionName, StringComparer.OrdinalIgnoreCase)
+            && (this.RemapRenamedEntries() == 0
+                || !musicGroup.Options.Contains(entry.OptionName, StringComparer.OrdinalIgnoreCase)))
         {
-            if (musicGroup.IsSingleSelection)
-                this.Status = $"{entry.Label} no longer exists in {entry.OptionGroup}.";
-            return;
+            // Winamp skips a missing file and plays the next one; do the same rather than
+            // leaving the set silent on a track that cannot play. ApplyRelative counts the
+            // skip and ends the playlist if nothing playable is left.
+            this.pendingSkipCount = skippedMissing + 1;
+            this.ApplyRelative(1, this.plugin.Configuration.CurrentIndex);
+            return false;
         }
 
         var player = this.objectTable.LocalPlayer;
         if (player is null)
         {
             this.Status = "Local player is not available.";
-            return;
+            return false;
         }
 
         // Populate metadata from SCD file if not yet loaded.
         this.audioMetadata.Populate(entry, this.plugin.Configuration.SelectedModDirectory, this.plugin.Penumbra);
-        if (!this.ResetPreviousGroupIfNeeded(entry.OptionGroup))
-            return;
-
         var objectIndex = (int)player.ObjectIndex;
-        var visualWarning = this.ApplyResolvedVisualSet(objectIndex, entry);
+        var restore = this.plugin.Penumbra.RestoreQueueVisuals(objectIndex);
+        if (!restore.Success)
+        {
+            this.Status = restore.Error;
+            return false;
+        }
+        if (!this.ResetPreviousGroupIfNeeded(entry.OptionGroup))
+            return false;
+
+        var visualSet = this.ResolveVisualSet(entry, out var disabled);
+        var visualWarning = queueVisuals is null ? this.ApplyResolvedVisualSet(objectIndex, entry, visualSet, disabled) : string.Empty;
         var result = this.plugin.Penumbra.ApplyTrack(
             objectIndex,
             this.plugin.Configuration.SelectedModDirectory,
@@ -432,42 +661,58 @@ public sealed class XivAmpController
 
         if (result.Success)
         {
+            if (queueVisuals is not null)
+                visualWarning = this.ApplyResolvedVisualSet(objectIndex, entry, queueVisuals, false, queueOverride: true);
+            var activeVisuals = queueVisuals ?? visualSet;
+            var emote = this.SelectPlaybackEmote(entry, activeVisuals, queueVisuals is null && disabled);
+            this.StopPlaybackEmotes();
+            this.ResetMovementStopTracking();
             if (this.plugin.Configuration.RedrawAfterApply)
             {
+                this.pendingRedrawEmote = emote;
+                this.replayEmoteAtUtc = DateTime.UtcNow.AddMilliseconds(700);
                 var redraw = this.plugin.Penumbra.RedrawPlayer(objectIndex);
                 if (!redraw.Success)
                 {
-                    this.Status = redraw.Error;
-                    return;
+                    this.StopPlaybackEmotes();
+                    if (emote is not null)
+                        this.PlayEmoteIfNeeded(emote);
+                    visualWarning = string.Join(", ", new[] { visualWarning, redraw.Error }.Where(message => message.Length > 0));
                 }
             }
 
             this.shuffleHistory.Add(EntryKey(entry.OptionGroup, entry.OptionName));
             this.plugin.Configuration.LastAppliedOptionGroup = entry.OptionGroup;
             this.plugin.Configuration.LastAppliedOptionName = entry.OptionName;
+            this.pausedEntry = null;
             this.plugin.Configuration.LastAppliedAtUtc = DateTime.UtcNow;
-            this.plugin.Configuration.EstimatedSeekOffsetSeconds = 0;
+            if (recordPlay)
+                this.History.Record(this.plugin.Configuration.SelectedModDirectory, entry, this.plugin.Configuration.LastAppliedAtUtc);
             this.plugin.Configuration.IsPaused = false;
             this.plugin.Configuration.IsStopped = false;
             this.plugin.Save();
-            this.MaybeFireModEmote(entry);
+            if (!this.plugin.Configuration.RedrawAfterApply && emote is not null)
+                this.PlayEmoteIfNeeded(emote);
             var conditionWarning = this.audioMetadata.HasConditions(entry.OptionGroup, entry.OptionName)
                 ? "Penumbra conditions may prevent this option from applying"
                 : string.Empty;
-            var warning = string.Join("; ", new[] { visualWarning, conditionWarning }.Where(value => !string.IsNullOrWhiteSpace(value)));
+            var skipWarning = skippedMissing > 0
+                ? $"skipped {skippedMissing} missing track{(skippedMissing == 1 ? string.Empty : "s")}"
+                : string.Empty;
+            var warning = string.Join("; ", new[] { skipWarning, visualWarning, conditionWarning }.Where(value => !string.IsNullOrWhiteSpace(value)));
             this.Status = string.IsNullOrWhiteSpace(warning)
                 ? $"Playing {entry.Label}"
                 : $"Playing {entry.Label}; {warning}";
-            return;
+            return true;
         }
 
         this.Status = result.Error;
+        return false;
     }
 
-    private string ApplyResolvedVisualSet(int objectIndex, PlaylistEntry entry)
+    private string ApplyResolvedVisualSet(int objectIndex, PlaylistEntry entry, VisualSet? set, bool disabled, bool queueOverride = false)
     {
         var requestedName = this.RequestedVisualSetName(entry);
-        var set = this.ResolveVisualSet(entry, out var disabled);
         if (disabled)
             return this.ApplyVisualDefaults(objectIndex);
 
@@ -493,6 +738,10 @@ public sealed class XivAmpController
         var invalid = 0;
         foreach (var (group, option) in set.OptionSelections)
         {
+            if (queueOverride && StorageScope.SameMod(modDir, this.plugin.Configuration.SelectedModDirectory)
+                && (string.Equals(group, entry.OptionGroup, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(group, this.plugin.Configuration.LastAppliedOptionGroup, StringComparison.OrdinalIgnoreCase)))
+                continue;
             if (!settings.Value.TryGetValue(group, out var optionGroup)
                 || !optionGroup.Options.Contains(option, StringComparer.OrdinalIgnoreCase))
             {
@@ -503,10 +752,12 @@ public sealed class XivAmpController
             valid[group] = option;
         }
 
-        if (valid.Count == 0)
+        if (valid.Count == 0 && invalid > 0)
             return $"VFX set '{set.Name}' has no valid options";
 
-        var result = this.plugin.Penumbra.ApplyOptions(
+        var result = queueOverride
+            ? this.plugin.Penumbra.ApplyQueueVisuals(objectIndex, modDir, valid, this.plugin.Configuration.UseTemporarySettings)
+            : this.plugin.Penumbra.ApplyOptions(
             objectIndex,
             modDir,
             valid,
@@ -594,56 +845,50 @@ public sealed class XivAmpController
             ? this.plugin.Configuration.DefaultVisualSetName
             : entry.VisualSetName;
 
-    /// <summary>
-    /// Fire the selected visual/fallback "on play" emote once per playback session.
-    /// Skipped if one is already considered active, so auto-advancing tracks does not
-    /// restart the emote.
-    /// </summary>
-    private void MaybeFireModEmote(PlaylistEntry entry)
+    private ModEmoteTrigger? SelectPlaybackEmote(PlaylistEntry entry, VisualSet? set, bool disabled)
     {
-        var requestedName = this.RequestedVisualSetName(entry);
-        var set = this.ResolveVisualSet(entry, out var disabled);
-        if (!disabled && set is null && !string.IsNullOrWhiteSpace(requestedName))
-            return;
+        if (disabled || (set is null && !string.IsNullOrWhiteSpace(this.RequestedVisualSetName(entry))))
+            return null;
 
-        var modDir = disabled ? string.Empty : set is null ? this.EmoteSourceModDirectory : VisualSetModDirectory(set);
+        var modDir = set is null ? this.EmoteSourceModDirectory : this.VisualSetModDirectory(set);
         var emotes = set?.Emotes;
-        if (set?.SuppressFallbackEmote == true && (emotes is null || emotes.Count == 0))
-            return;
-
-        if ((emotes is null || emotes.Count == 0)
-            && !string.IsNullOrWhiteSpace(modDir)
+        if ((emotes is null || emotes.Count == 0) && set?.SuppressFallbackEmote != true
             && this.plugin.Configuration.ModEmoteSets.TryGetValue(modDir, out var fallback))
-        {
             emotes = fallback;
-        }
 
-        if (string.IsNullOrWhiteSpace(modDir) || emotes is null || emotes.Count == 0)
-            return;
+        if (emotes is null || emotes.Count == 0)
+            return null;
 
-        // Don't restart if one of this mod's selected emotes is already playing (matched by
-        // the live emote id, so idle/sit/doze don't count). Treat it as satisfied this session.
         var player = this.objectTable.LocalPlayer;
-        var alreadyPerforming = player is not null
-            && emotes.Any(emote => this.plugin.Emotes.IsPerformingEmote(player.Address, (ushort)emote.EmoteId));
-        if (alreadyPerforming)
-        {
-            this.emoteActive = true;
+        var current = player is null ? null
+            : emotes.FirstOrDefault(emote => this.plugin.Emotes.IsPerformingEmote(player.Address, (ushort)emote.EmoteId));
+        return current ?? emotes[this.random.Next(emotes.Count)];
+    }
+
+    private void OnPlayerRedrawn(nint address, int objectIndex)
+    {
+        if (this.pendingRedrawEmote is not null && this.objectTable.LocalPlayer?.ObjectIndex == objectIndex)
+            this.replayEmoteAtUtc = DateTime.UtcNow.AddMilliseconds(150);
+    }
+
+    internal void UpdatePlaybackEmote()
+    {
+        if (this.pendingRedrawEmote is not { } emote || DateTime.UtcNow < this.replayEmoteAtUtc)
             return;
-        }
 
-        if (this.emoteActive)
-            this.emoteActive = false;
+        this.pendingRedrawEmote = null;
+        if (this.HasActivePlayback())
+            this.PlayEmoteIfNeeded(emote);
+    }
 
-        // A mod can have several selected emotes; pick one at random for this session.
-        var trigger = emotes[this.random.Next(emotes.Count)];
-        if (trigger.EmoteId == 0)
+    private void PlayEmoteIfNeeded(ModEmoteTrigger emote)
+    {
+        var player = this.objectTable.LocalPlayer;
+        if (player is null || emote.EmoteId == 0 || this.plugin.Emotes.IsPerformingEmote(player.Address, (ushort)emote.EmoteId))
             return;
 
-        if (this.plugin.Emotes.TryExecute((ushort)trigger.EmoteId, out var error))
-            this.emoteActive = true;
-        else
-            this.log.Warning("Did not play emote {Name}: {Error}", trigger.Name, error);
+        if (!this.plugin.Emotes.TryExecute((ushort)emote.EmoteId, out var error))
+            this.log.Warning("Did not play emote {Name}: {Error}", emote.Name, error);
     }
 
     public void PauseCurrent()
@@ -652,15 +897,17 @@ public sealed class XivAmpController
         // seek isn't possible with Penumbra option-swapping, so it restarts the track).
         if (this.plugin.Configuration.IsPaused)
         {
-            this.ApplyCurrent();
+            this.ApplyCurrent(resumePaused: true);
             return;
         }
 
-        this.ApplyDefaultOption(
+        var playing = this.AppliedEntry();
+        if (this.ApplyDefaultOption(
             preserveCurrentIndex: true,
             paused: true,
             status: "Paused.",
-            severity: StatusNoticeSeverity.Info);
+            severity: StatusNoticeSeverity.Info))
+            this.pausedEntry = playing;
     }
 
     public void StopCurrent(
@@ -679,6 +926,8 @@ public sealed class XivAmpController
             return;
 
         // Show a stopped state (no running clock / visualizer) and don't auto-advance.
+        this.pausedEntry = null;
+        this.UpNext.ResetTraversal();
         this.plugin.Configuration.IsStopped = true;
         this.plugin.Save();
 
@@ -806,8 +1055,7 @@ public sealed class XivAmpController
 
         var currentEntry = this.CurrentEntry();
         var entry = playlist[sourceIndex];
-        playlist.RemoveAt(sourceIndex);
-        playlist.Insert(targetIndex, entry);
+        this.MoveTracksToRow([entry], targetIndex, after: sourceIndex < targetIndex);
         this.plugin.Configuration.CurrentIndex = currentEntry is null ? -1 : playlist.IndexOf(currentEntry);
         this.MarkActivePlaylistModified();
         this.plugin.Save();
@@ -822,47 +1070,16 @@ public sealed class XivAmpController
     // instances the UI hands back, so reference identity keeps an operation correct even
     // while indices shift underneath it as items are removed and reinserted.
 
-    /// <summary>
-    /// Move <paramref name="entries"/> so they sit directly after the playing (or selected)
-    /// track, in the order they were selected rather than playlist order - queueing three
-    /// tracks should play them back in the order they were picked.
-    /// </summary>
-    public void QueuePlaylistEntriesAfterCurrent(IReadOnlyList<PlaylistEntry> entries)
+    public void QueuePlaylistEntries(IReadOnlyList<PlaylistEntry> entries, bool playNext)
     {
-        var playlist = this.plugin.Configuration.Playlist;
-        var anchor = this.AppliedEntry() ?? this.CurrentEntry();
-        if (anchor is null)
-        {
-            this.Status = "Select a current track first.";
+        var playing = this.AppliedEntry();
+        var requests = entries.Where(entry => (playing is null || !PlaylistFormat.IsEntryIdentity(entry, playing.OptionGroup, playing.OptionName))
+            && this.IsEntryAvailable(entry)).ToList();
+        if (requests.Count == 0)
             return;
-        }
 
-        var queued = entries
-            .Where(entry => playlist.Contains(entry) && !ReferenceEquals(entry, anchor))
-            .ToList();
-        if (queued.Count == 0)
-        {
-            this.Status = "That is the current track.";
-            return;
-        }
-
-        var selectedEntry = this.CurrentEntry();
-        foreach (var entry in queued)
-            playlist.Remove(entry);
-
-        var anchorIndex = playlist.IndexOf(anchor);
-        playlist.InsertRange(Math.Min(anchorIndex + 1, playlist.Count), queued);
-        this.plugin.Configuration.CurrentIndex = selectedEntry is null ? -1 : playlist.IndexOf(selectedEntry);
-
-        var disabledShuffle = this.plugin.Configuration.ShuffleEnabled;
-        this.plugin.Configuration.ShuffleEnabled = false;
-        this.MarkActivePlaylistModified();
-        this.plugin.Save();
-
-        var label = DescribeEntries(queued);
-        this.UpdateStatus(
-            disabledShuffle ? $"Shuffle off. {label} will play next." : $"{label} will play next.",
-            StatusNoticeSeverity.Info);
+        this.UpNext.Enqueue(requests, playNext);
+        this.SetLocalStatus($"Queued {DescribeEntries(requests)}.");
     }
 
     /// <summary>Move <paramref name="entries"/> to the top, keeping their playlist order.</summary>
@@ -896,14 +1113,7 @@ public sealed class XivAmpController
         }
 
         var selectedEntry = this.CurrentEntry();
-        foreach (var entry in moving)
-            playlist.Remove(entry);
-
-        if (toTop)
-            playlist.InsertRange(0, moving);
-        else
-            playlist.AddRange(moving);
-
+        new SetLayout(playlist, this.plugin.Configuration.Folders).Place(moving, null, prependLoose: toTop);
         this.plugin.Configuration.CurrentIndex = selectedEntry is null ? -1 : playlist.IndexOf(selectedEntry);
         this.MarkActivePlaylistModified();
         this.plugin.Save();
@@ -928,17 +1138,17 @@ public sealed class XivAmpController
             return;
 
         var selectedEntry = this.CurrentEntry();
-        foreach (var entry in moving)
-            playlist.Remove(entry);
-
-        var insertAt = playlist.IndexOf(target);
-        if (insertAt < 0)
-            insertAt = playlist.Count;
-
-        playlist.InsertRange(insertAt, moving);
+        this.MoveTracksToRow(moving, targetIndex, after: false);
         this.plugin.Configuration.CurrentIndex = selectedEntry is null ? -1 : playlist.IndexOf(selectedEntry);
         this.MarkActivePlaylistModified();
         this.plugin.Save();
+    }
+
+    private void MoveTracksToRow(IEnumerable<PlaylistEntry> moving, int index, bool after)
+    {
+        var config = this.plugin.Configuration;
+        var folder = config.Folders.FirstOrDefault(section => index >= section.Start && index - section.Start < section.Count);
+        new SetLayout(config.Playlist, config.Folders).Place(moving, folder, config.Playlist[index], after);
     }
 
     /// <summary>Remove <paramref name="entries"/>, stopping playback first if one is applied.</summary>
@@ -957,7 +1167,8 @@ public sealed class XivAmpController
 
         var currentEntry = this.CurrentEntry();
         var keepCurrent = currentEntry is not null && !selected.Contains(currentEntry);
-        playlist.RemoveAll(selected.Contains);
+        this.UpNext.BeforeRemoving(playlist, selected.Contains);
+        new SetLayout(playlist, this.plugin.Configuration.Folders).Remove(selected.Contains);
 
         this.plugin.Configuration.CurrentIndex = keepCurrent
             ? playlist.IndexOf(currentEntry!)
@@ -988,14 +1199,14 @@ public sealed class XivAmpController
 
         // Stop playback before dropping the applied track. If Penumbra can not restore the
         // default option, leave the playlist untouched so the UI remains truthful.
-        if (!string.IsNullOrWhiteSpace(this.plugin.Configuration.LastAppliedOptionName)
+        if (playlist.Any(this.IsAppliedEntry)
             && !keep.Any(this.IsAppliedEntry)
             && !this.ResetActiveTrack("Stopped cropped track.", false))
             return;
 
         var currentEntry = this.CurrentEntry();
-        playlist.Clear();
-        playlist.AddRange(keep);
+        this.UpNext.BeforeRemoving(playlist, entry => !selected.Contains(entry));
+        new SetLayout(playlist, this.plugin.Configuration.Folders).Remove(entry => !selected.Contains(entry));
         this.plugin.Configuration.CurrentIndex = currentEntry is not null && selected.Contains(currentEntry)
             ? playlist.IndexOf(currentEntry)
             : 0;
@@ -1054,8 +1265,7 @@ public sealed class XivAmpController
             sorted.Reverse();
 
         sorted.AddRange(unknown);
-        playlist.Clear();
-        playlist.AddRange(sorted);
+        new SetLayout(playlist, this.plugin.Configuration.Folders).ApplySortOrder(sorted);
         this.plugin.Configuration.CurrentIndex = current is null ? -1 : playlist.IndexOf(current);
         this.MarkActivePlaylistModified();
         this.plugin.Save();
@@ -1078,6 +1288,10 @@ public sealed class XivAmpController
 
         var current = this.CurrentEntry();
         playlist.Reverse();
+        var folders = this.plugin.Configuration.Folders;
+        folders.Reverse();
+        foreach (var folder in folders)
+            folder.Start = playlist.Count - folder.Start - folder.Count;
         this.plugin.Configuration.CurrentIndex = current is null ? -1 : playlist.IndexOf(current);
         this.MarkActivePlaylistModified();
         this.plugin.Save();
@@ -1208,13 +1422,31 @@ public sealed class XivAmpController
         if (!this.ResetActiveTrack("Stopped current playlist.", false))
             return;
 
+        this.UpNext.Clear();
         this.shuffleHistory.Clear();
+        this.plugin.Configuration.Folders.Clear();
         this.plugin.Configuration.Playlist.Clear();
         this.plugin.Configuration.CurrentIndex = -1;
         this.ClearAppliedState();
         this.MarkActivePlaylistModified();
         this.plugin.Save();
         this.Status = "Playlist cleared.";
+    }
+
+    internal PlaylistPreset CopyPlayerSet(string name)
+    {
+        var config = this.plugin.Configuration;
+        return new PlaylistPreset
+        {
+            Name = name,
+            SelectedModDirectory = config.SelectedModDirectory,
+            DualSourceMode = config.DualSourceMode,
+            AnimationModDirectory = config.AnimationModDirectory,
+            DefaultVisualSetName = config.DefaultVisualSetName,
+            CurrentIndex = config.CurrentIndex,
+            Folders = config.Folders.Select(folder => folder with { }).ToList(),
+            Entries = this.CloneEntries(config.Playlist),
+        };
     }
 
     public bool SaveCurrentPlaylistAs(string name)
@@ -1226,15 +1458,7 @@ public sealed class XivAmpController
             return false;
         }
 
-        var preset = this.FindPreset(name) ?? new PlaylistPreset();
-
-        preset.Name = name;
-        preset.SelectedModDirectory = this.plugin.Configuration.SelectedModDirectory;
-        preset.DualSourceMode = this.plugin.Configuration.DualSourceMode;
-        preset.AnimationModDirectory = this.plugin.Configuration.AnimationModDirectory;
-        preset.DefaultVisualSetName = this.plugin.Configuration.DefaultVisualSetName;
-        preset.CurrentIndex = this.plugin.Configuration.CurrentIndex;
-        preset.Entries = this.CloneEntries(this.plugin.Configuration.Playlist);
+        var preset = this.CopyPlayerSet(name);
 
         try
         {
@@ -1263,14 +1487,30 @@ public sealed class XivAmpController
             return false;
         }
 
+        return this.LoadPlaylist(preset, $"playlist '{preset.Name}'", preset.Name, draftChanges: false);
+    }
+
+    internal bool LoadPlaylistDraft(PlaylistPreset draft, string name, string? savedName)
+    {
+        var savedPreset = string.Equals(name, savedName, StringComparison.OrdinalIgnoreCase)
+            ? this.FindPreset(name)
+            : null;
+        var label = name.Length == 0 ? "set draft" : $"set draft '{name}'";
+        return this.LoadPlaylist(draft, label, savedPreset?.Name, draftChanges: true);
+    }
+
+    private bool LoadPlaylist(PlaylistPreset preset, string label, string? savedName, bool draftChanges)
+    {
         if (!this.ResetActiveTrack("Stopped current playlist.", false))
             return false;
 
+        this.UpNext.Clear();
         this.shuffleHistory.Clear();
         this.plugin.Configuration.SelectedModDirectory = preset.SelectedModDirectory;
         this.plugin.Configuration.DualSourceMode = preset.DualSourceMode;
         this.plugin.Configuration.AnimationModDirectory = preset.AnimationModDirectory;
         this.plugin.Configuration.DefaultVisualSetName = preset.DefaultVisualSetName;
+        this.plugin.Configuration.Folders = preset.Folders.Select(folder => folder with { }).ToList();
         this.plugin.Configuration.Playlist = this.CloneEntries(preset.Entries);
         this.plugin.Configuration.CurrentIndex = this.NormalizePresetIndex(preset.CurrentIndex);
         var firstPresetGroup = this.plugin.Configuration.Playlist
@@ -1279,7 +1519,7 @@ public sealed class XivAmpController
         this.plugin.Configuration.SelectedOptionGroup = string.Empty;
         this.ClearAppliedState();
         this.audioMetadata.InvalidateCache();
-        this.ReloadGroups();
+        var remapped = this.ReloadGroups();
         this.plugin.Configuration.SelectedOptionGroup = this.groups.TryGetValue(firstPresetGroup, out var presetGroup)
             && presetGroup.IsSingleSelection
             ? firstPresetGroup
@@ -1287,12 +1527,18 @@ public sealed class XivAmpController
         this.NormalizePlaylistEntries();
 
         var missing = this.CountMissingPresetEntries();
-        this.plugin.Configuration.ActivePlaylistPresetName = preset.Name;
-        this.plugin.Configuration.ActivePlaylistPresetModified = false;
+        this.plugin.Configuration.ActivePlaylistPresetName = savedName ?? string.Empty;
+        // Draft edits and remapped options differ from the saved copy.
+        this.plugin.Configuration.ActivePlaylistPresetModified = savedName is not null && (draftChanges || remapped > 0);
         this.plugin.Save();
-        this.Status = missing == 0
-            ? $"Loaded playlist '{preset.Name}' ({this.plugin.Configuration.Playlist.Count} tracks)."
-            : $"Loaded playlist '{preset.Name}' ({this.plugin.Configuration.Playlist.Count} tracks, {missing} missing options).";
+        var details = new List<string> { $"{this.plugin.Configuration.Playlist.Count} tracks" };
+        if (remapped > 0)
+            details.Add($"{remapped} renamed option{(remapped == 1 ? string.Empty : "s")} remapped");
+        if (missing > 0)
+            details.Add($"{missing} missing option{(missing == 1 ? string.Empty : "s")}");
+        this.UpdateStatus(
+            $"Loaded {label} ({string.Join(", ", details)}).",
+            missing > 0 ? StatusNoticeSeverity.Warning : StatusNoticeSeverity.Success);
         return true;
     }
 
@@ -1375,14 +1621,6 @@ public sealed class XivAmpController
 
         this.Status = $"Renamed playlist to '{newName}'.";
         return true;
-    }
-
-    public void SetEstimatedSeek(double seconds)
-    {
-        this.plugin.Configuration.EstimatedSeekOffsetSeconds = Math.Max(0, seconds);
-        this.plugin.Configuration.LastAppliedAtUtc = DateTime.UtcNow;
-        this.plugin.Save();
-        this.SetLocalStatus("Seek is visual-only until audio hook support.");
     }
 
     public void RescanPlaylistMetadata()
@@ -1558,6 +1796,7 @@ public sealed class XivAmpController
 
     public void MarkActivePlaylistModified()
     {
+        this.LibraryRevision++;
         if (string.IsNullOrWhiteSpace(this.plugin.Configuration.ActivePlaylistPresetName)
             || this.plugin.Configuration.ActivePlaylistPresetModified)
         {
@@ -1575,6 +1814,7 @@ public sealed class XivAmpController
     /// </summary>
     public void ReleaseControl()
     {
+        this.UpNext.Clear();
         // Best effort: releasing must never be abortable. If the mod has gone from the
         // active collection there is nothing to restore, but xivAMP's temporary settings
         // still need dropping - and the applied state still needs clearing, or every later
@@ -1611,17 +1851,21 @@ public sealed class XivAmpController
         this.ReloadPenumbraData();
     }
 
-    private void ReloadGroups()
+    /// <summary>
+    /// Re-read the selected mod's option groups. Returns how many playlist entries were
+    /// remapped to options the mod has since renamed, so callers can report it.
+    /// </summary>
+    private int ReloadGroups()
     {
         var groupsResult = this.plugin.Penumbra.GetAvailableSettings(this.plugin.Configuration.SelectedModDirectory);
         if (!groupsResult.Success || groupsResult.Value is null)
         {
             this.Status = groupsResult.Error;
-            this.groups = new Dictionary<string, PenumbraOptionGroup>();
-            return;
+            this.SetGroups(new Dictionary<string, PenumbraOptionGroup>());
+            return 0;
         }
 
-        this.groups = groupsResult.Value;
+        this.SetGroups(groupsResult.Value);
         var supportedGroups = this.groups.Values.Count(group => group.IsSingleSelection);
         this.Status = this.groups.Count == 0
             ? string.IsNullOrWhiteSpace(this.plugin.Configuration.SelectedModDirectory)
@@ -1635,17 +1879,70 @@ public sealed class XivAmpController
             && !this.groups.ContainsKey(this.plugin.Configuration.SelectedOptionGroup))
         {
             this.plugin.Configuration.SelectedOptionGroup = string.Empty;
+            this.UpNext.Clear();
+            this.plugin.Configuration.Folders.Clear();
             this.plugin.Configuration.Playlist.Clear();
             this.plugin.Configuration.CurrentIndex = -1;
             this.ClearAppliedState();
             this.plugin.Save();
             this.Status = "Selected option group no longer exists.";
+            return 0;
         }
-        else if (!string.IsNullOrWhiteSpace(this.plugin.Configuration.SelectedOptionGroup)
-                 && !this.groups[this.plugin.Configuration.SelectedOptionGroup].IsSingleSelection)
+
+        if (!string.IsNullOrWhiteSpace(this.plugin.Configuration.SelectedOptionGroup)
+            && !this.groups[this.plugin.Configuration.SelectedOptionGroup].IsSingleSelection)
         {
             this.Status = "The selected group is not a single-selection music group.";
         }
+
+        var remapped = this.RemapRenamedEntries();
+        if (remapped > 0)
+        {
+            this.MarkActivePlaylistModified();
+            this.plugin.Save();
+            this.UpdateStatus(
+                $"Remapped {remapped} track{(remapped == 1 ? string.Empty : "s")} to renamed mod options.",
+                StatusNoticeSeverity.Info);
+        }
+
+        return remapped;
+    }
+
+    /// <summary>
+    /// Point playlist entries at options the mod has renamed since the playlist was built,
+    /// matching on the name with playlist-editor tags stripped. A remapped entry keeps its
+    /// metadata but drops its SCD path, which is re-resolved on the next populate because
+    /// the file usually moved along with the rename.
+    /// </summary>
+    private int RemapRenamedEntries()
+    {
+        var playlist = this.plugin.Configuration.Playlist;
+        var remapped = 0;
+        foreach (var entry in playlist)
+        {
+            if (string.IsNullOrWhiteSpace(entry.OptionGroup)
+                || string.IsNullOrWhiteSpace(entry.OptionName)
+                || !this.groups.TryGetValue(entry.OptionGroup, out var group)
+                || !group.IsSingleSelection
+                || group.Options.Contains(entry.OptionName, StringComparer.OrdinalIgnoreCase)
+                || !PlaylistFormat.TryMatchRenamedOption(entry.OptionName, group.Options, out var renamed))
+            {
+                continue;
+            }
+
+            // Never fold two rows into one: if the renamed option is already in the playlist
+            // under its new name, leave this stale row for the user to remove.
+            if (playlist.Any(other => !ReferenceEquals(other, entry) && this.IsEntryIdentity(other, entry.OptionGroup, renamed)))
+                continue;
+
+            this.log.Debug("Remapped playlist entry '{Old}' to renamed option '{New}' in {Group}.", entry.OptionName, renamed, entry.OptionGroup);
+            entry.OptionName = renamed;
+            entry.ScdPath = string.Empty;
+            this.audioMetadata.Populate(entry, this.plugin.Configuration.SelectedModDirectory, this.plugin.Penumbra);
+            remapped++;
+        }
+
+        return remapped;
     }
 
     private bool HasActivePlayback()
@@ -1767,7 +2064,7 @@ public sealed class XivAmpController
         // Playback is stopping/pausing - allow the emote to fire again on the next play.
         this.StopPlaybackEmotes();
 
-        var currentEntry = this.CurrentEntry();
+        var currentEntry = this.AppliedEntry() ?? this.pausedEntry ?? this.CurrentEntry();
         var optionGroup = !string.IsNullOrWhiteSpace(currentEntry?.OptionGroup)
             ? currentEntry.OptionGroup
             : this.plugin.Configuration.SelectedOptionGroup;
@@ -1775,6 +2072,13 @@ public sealed class XivAmpController
         if (player is null)
         {
             this.Status = "Local player is not available.";
+            return false;
+        }
+
+        var restore = this.plugin.Penumbra.RestoreQueueVisuals((int)player.ObjectIndex);
+        if (!restore.Success)
+        {
+            this.Status = restore.Error;
             return false;
         }
 
@@ -1839,7 +2143,6 @@ public sealed class XivAmpController
         this.plugin.Configuration.LastAppliedOptionGroup = string.Empty;
         this.plugin.Configuration.LastAppliedOptionName = string.Empty;
         this.plugin.Configuration.LastAppliedAtUtc = default;
-        this.plugin.Configuration.EstimatedSeekOffsetSeconds = 0;
         this.plugin.Configuration.IsPaused = paused;
         this.plugin.Configuration.IsStopped = false;
         this.plugin.Save();
@@ -1859,14 +2162,14 @@ public sealed class XivAmpController
     /// swap; the emote ends the way any emote ends, when the player moves.
     /// </remarks>
     private void StopPlaybackEmotes()
-        => this.emoteActive = false;
+        => this.pendingRedrawEmote = null;
 
     private void ClearAppliedState()
     {
+        this.pausedEntry = null;
         this.plugin.Configuration.LastAppliedOptionGroup = string.Empty;
         this.plugin.Configuration.LastAppliedOptionName = string.Empty;
         this.plugin.Configuration.LastAppliedAtUtc = default;
-        this.plugin.Configuration.EstimatedSeekOffsetSeconds = 0;
         this.plugin.Configuration.IsPaused = false;
     }
 
@@ -1877,6 +2180,7 @@ public sealed class XivAmpController
 
         var options = optionGroup.Options;
 
+        this.UpNext.Clear();
         this.shuffleHistory.Clear();
 
         var previousEntries = new Dictionary<string, PlaylistEntry>(StringComparer.OrdinalIgnoreCase);
@@ -1889,6 +2193,8 @@ public sealed class XivAmpController
             previousEntries[key] = entry;
         }
 
+        this.LibraryRevision++;
+        this.plugin.Configuration.Folders.Clear();
         this.plugin.Configuration.Playlist = options
             .Select(option =>
             {
@@ -1976,7 +2282,7 @@ public sealed class XivAmpController
     private List<PlaylistEntry> CloneEntries(IEnumerable<PlaylistEntry> entries)
         => entries.Select(CloneEntry).ToList();
 
-    private static PlaylistEntry CloneEntry(PlaylistEntry entry)
+    internal static PlaylistEntry CloneEntry(PlaylistEntry entry)
         => new()
         {
             OptionGroup = entry.OptionGroup,
@@ -2000,22 +2306,7 @@ public sealed class XivAmpController
     }
 
     private int CountMissingPresetEntries()
-    {
-        var missing = 0;
-        foreach (var entry in this.plugin.Configuration.Playlist)
-        {
-            if (string.IsNullOrWhiteSpace(entry.OptionGroup)
-                || string.IsNullOrWhiteSpace(entry.OptionName)
-                || !this.groups.TryGetValue(entry.OptionGroup, out var group)
-                || !group.IsSingleSelection
-                || !group.Options.Contains(entry.OptionName, StringComparer.OrdinalIgnoreCase))
-            {
-                missing++;
-            }
-        }
-
-        return missing;
-    }
+        => this.plugin.Configuration.Playlist.Count(entry => !this.IsEntryAvailable(entry));
 
     private bool TryGetMusicGroup(string groupName, out PenumbraOptionGroup group)
     {
