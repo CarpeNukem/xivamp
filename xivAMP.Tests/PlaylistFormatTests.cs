@@ -97,6 +97,9 @@ public sealed class PlaylistFormatTests
     [InlineData("Artist - Title (128 BPM) [9A Em] (00:04:05)", "Artist - Title")]
     [InlineData("Artist - Title [12B]", "Artist - Title")]
     [InlineData("Artist - Title [1A Abm]", "Artist - Title")]
+    [InlineData("Artist - Title [E5] (142 BPM) [6A Gm] (00:04:18)", "Artist - Title")]
+    [InlineData("Artist - Title [E10] (135 BPM) [Dm] (00:03:45)", "Artist - Title")]
+    [InlineData("Artist - Title [E] (00:03:45)", "Artist - Title")]
     public void StripTrackMetadataRemovesEditorTags(string value, string expected)
     {
         Assert.Equal(expected, PlaylistFormat.StripTrackMetadata(value));
@@ -129,6 +132,41 @@ public sealed class PlaylistFormatTests
 
         Assert.True(PlaylistFormat.TryMatchRenamedOption("Artist - Title (142 BPM) [8A Am] (00:04:18)", options, out var match));
         Assert.Equal("Artist - Title", match);
+    }
+
+    [Fact]
+    public void TryMatchRenamedOptionFindsTheOptionAfterAnEnergyTagWasAdded()
+    {
+        // A playlist saved before the mod gained energy ratings (the 193-track Synthwave set).
+        string[] options =
+        [
+            "Off",
+            "ALEX, TOKYO ROSE, Power Glove - Mean Streets (Power Glove Remix) [E1] (114 BPM) [D] (00:03:31)",
+            "ALEX, TOKYO ROSE, THE AKUMA - SACRIFICE [E5] (99 BPM) [Am] (00:03:19)",
+        ];
+
+        Assert.True(PlaylistFormat.TryMatchRenamedOption(
+            "ALEX, TOKYO ROSE, Power Glove - Mean Streets (Power Glove Remix) (114 BPM) [D] (00:03:31)",
+            options,
+            out var match));
+        Assert.Equal(options[1], match);
+    }
+
+    [Fact]
+    public void PresentNameLeavesTheEnergyTagVisible()
+    {
+        // Energy is only ignored for rename matching; there is no display toggle for it.
+        const string raw = "Artist - Title [E5] (142 BPM) [6A Gm] (00:04:18)";
+        var original = PlaylistFormat.HiddenTrackNameTags;
+        try
+        {
+            PlaylistFormat.HiddenTrackNameTags = TrackNameTags.All;
+            Assert.Equal("Artist - Title [E5]", PlaylistFormat.PresentName(raw));
+        }
+        finally
+        {
+            PlaylistFormat.HiddenTrackNameTags = original;
+        }
     }
 
     [Fact]

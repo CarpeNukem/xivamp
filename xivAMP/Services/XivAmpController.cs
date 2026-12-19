@@ -1635,6 +1635,8 @@ public sealed class XivAmpController
         var modDir = this.plugin.Configuration.SelectedModDirectory;
         this.audioMetadata.InvalidateCache();
         var found = 0;
+        var missing = 0;
+        var noAudio = 0;
         foreach (var entry in playlist)
         {
             // Clear existing metadata so Populate always re-reads from SCD.
@@ -1645,16 +1647,23 @@ public sealed class XivAmpController
             entry.BitrateKbps = 0;
 
             this.audioMetadata.Populate(entry, modDir, this.plugin.Penumbra);
-            if (entry.DurationSeconds > 0)
+
+            // "Missing" is the playback test, not the metadata one: a duration parsed from
+            // the saved name says nothing about whether the mod still has the option.
+            if (!this.IsEntryAvailable(entry))
+                missing++;
+            else if (string.IsNullOrWhiteSpace(entry.ScdPath))
+                noAudio++;
+            else
                 found++;
         }
 
         this.MarkActivePlaylistModified();
         this.plugin.Save();
-        var missing = playlist.Count - found;
+        var noAudioDetail = noAudio > 0 ? $", {noAudio} without an audio file" : string.Empty;
         this.UpdateStatus(
-            $"Rescanned {playlist.Count} tracks: {found} found, {missing} missing ({this.audioMetadata.MetadataSourceDescription}).",
-            missing == 0 ? StatusNoticeSeverity.Success : StatusNoticeSeverity.Warning);
+            $"Rescanned {playlist.Count} tracks: {found} found, {missing} missing from the mod{noAudioDetail} ({this.audioMetadata.MetadataSourceDescription}).",
+            missing == 0 && noAudio == 0 ? StatusNoticeSeverity.Success : StatusNoticeSeverity.Warning);
     }
 
     public void RescanPlaylistEntryMetadata(int index)

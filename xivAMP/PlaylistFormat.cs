@@ -42,6 +42,12 @@ public static class PlaylistFormat
         @"\s*\(\d{1,2}:[0-5]\d(?::[0-5]\d)?\)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    // Energy rating 1-10, which editors insert after the title: "Artist - Title [E5] (142 BPM)".
+    // Uppercase E with a number only, so a bare key tag like "[E]" or "[Em]" never matches.
+    private static readonly Regex MetadataEnergyRegex = new(
+        @"\s*\[E(?:10|[1-9])\]",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     private static readonly Regex CollapseWhitespaceRegex = new(
         @"\s{2,}",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -85,18 +91,21 @@ public static class PlaylistFormat
     public static TrackNameTags HiddenTrackNameTags { get; set; }
 
     /// <summary>
-    /// Remove the tempo, key and length tags a playlist editor appended to a track name.
-    /// Returns the original when stripping would leave nothing behind.
+    /// Remove the energy, tempo, key and length tags a playlist editor added to a track name,
+    /// leaving the bare title that identifies the track across renames. Returns the original
+    /// when stripping would leave nothing behind.
     /// </summary>
     public static string StripTrackMetadata(string value)
-        => StripTrackMetadata(value, TrackNameTags.All, normalizeUntagged: true);
+        => StripTrackMetadata(value, TrackNameTags.All, normalizeUntagged: true, stripEnergy: true);
 
-    private static string StripTrackMetadata(string value, TrackNameTags tags, bool normalizeUntagged)
+    private static string StripTrackMetadata(string value, TrackNameTags tags, bool normalizeUntagged, bool stripEnergy = false)
     {
-        if (tags == TrackNameTags.None || string.IsNullOrWhiteSpace(value))
+        if ((tags == TrackNameTags.None && !stripEnergy) || string.IsNullOrWhiteSpace(value))
             return value;
 
         var stripped = value;
+        if (stripEnergy)
+            stripped = MetadataEnergyRegex.Replace(stripped, string.Empty);
         if ((tags & TrackNameTags.Bpm) != 0)
             stripped = MetadataBpmRegex.Replace(stripped, string.Empty);
         if ((tags & TrackNameTags.Key) != 0)
@@ -117,7 +126,7 @@ public static class PlaylistFormat
 
     /// <summary>
     /// Find the option a saved track now goes by after a playlist editor added or removed
-    /// its tempo/key/length tags. Both sides are compared with the tags stripped, so a
+    /// its energy/tempo/key/length tags. Both sides are compared with the tags stripped, so a
     /// July playlist saying "Artist - Title" still finds "Artist - Title (142 BPM) (00:04:18)"
     /// and vice versa. Only an unambiguous match counts: two options that collapse to the
     /// same stripped name mean a guess, and a wrong track mid-set is worse than a missing one.
