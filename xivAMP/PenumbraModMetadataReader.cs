@@ -67,6 +67,9 @@ public sealed class PenumbraModMetadataIndex
         => $"{optionGroup}\u001F{optionName}";
 }
 
+/// <summary>An option group as written in the mod's files; Type is Penumbra's name for it ("Single", "Multi", ...).</summary>
+public readonly record struct ModFileOptionGroup(string Name, string[] Options, string Type);
+
 public static class PenumbraModMetadataReader
 {
     public static PenumbraModMetadataIndex Read(string modPath)
@@ -98,6 +101,90 @@ public static class PenumbraModMetadataReader
         }
 
         return ReadLegacyGroups(modPath, metaError);
+    }
+
+    /// <summary>
+    /// The mod's option groups read straight from its files, in Penumbra's order. Used when
+    /// Penumbra's own listing fails, which it does for a mod holding two groups of one name
+    /// (an interrupted save can leave such a pair behind).
+    /// </summary>
+    public static IReadOnlyList<ModFileOptionGroup> ReadOptionGroups(string modPath)
+    {
+        var groups = new List<ModFileOptionGroup>();
+        if (string.IsNullOrWhiteSpace(modPath) || !Directory.Exists(modPath))
+            return groups;
+
+        var metaPath = Path.Combine(modPath, "meta.json");
+        if (File.Exists(metaPath))
+        {
+            try
+            {
+                using var stream = File.OpenRead(metaPath);
+                using var document = JsonDocument.Parse(stream);
+                var root = document.RootElement;
+                if (root.ValueKind == JsonValueKind.Object
+                    && root.TryGetProperty("FileVersion", out var versionElement)
+                    && versionElement.TryGetUInt32(out var version)
+                    && version >= 4)
+                {
+                    if (root.TryGetProperty("Groups", out var metaGroups) && metaGroups.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var group in metaGroups.EnumerateArray())
+                            AddOptionGroup(groups, group);
+                    }
+
+                    return groups;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                groups.Clear();
+            }
+        }
+
+        try
+        {
+            foreach (var jsonFile in Directory.EnumerateFiles(modPath, "group_*.json").OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    using var stream = File.OpenRead(jsonFile);
+                    using var document = JsonDocument.Parse(stream);
+                    AddOptionGroup(groups, document.RootElement);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+                {
+                    // A half-written group file is skipped; the others still load.
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Return what was read.
+        }
+
+        return groups;
+    }
+
+    /// <summary>
+    /// Index groups by name without failing on repeats. The first group of a name wins,
+    /// because that is the one Penumbra changes when a setting is applied by group name.
+    /// </summary>
+    public static Dictionary<string, T> IndexOptionGroups<T>(
+        IEnumerable<T> groups,
+        Func<T, string> name,
+        out IReadOnlyList<string> duplicateNames)
+    {
+        var index = new Dictionary<string, T>(StringComparer.OrdinalIgnoreCase);
+        var duplicates = new List<string>();
+        foreach (var group in groups)
+        {
+            if (!index.TryAdd(name(group), group))
+                duplicates.Add(name(group));
+        }
+
+        duplicateNames = duplicates;
+        return index;
     }
 
     public static long GetSourceStamp(string modPath)
@@ -203,6 +290,25 @@ public static class PenumbraModMetadataReader
             if (!string.IsNullOrWhiteSpace(scdPath))
                 builder.Add(groupName, optionName, scdPath);
         }
+    }
+
+    private static void AddOptionGroup(List<ModFileOptionGroup> groups, JsonElement group)
+    {
+        if (group.ValueKind != JsonValueKind.Object || !TryGetString(group, "Name", out var groupName))
+            return;
+
+        var optionNames = new List<string>();
+        if (group.TryGetProperty("Options", out var options) && options.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var option in options.EnumerateArray())
+            {
+                if (option.ValueKind == JsonValueKind.Object && TryGetString(option, "Name", out var optionName))
+                    optionNames.Add(optionName);
+            }
+        }
+
+        TryGetString(group, "Type", out var typeName);
+        groups.Add(new ModFileOptionGroup(groupName, optionNames.ToArray(), typeName));
     }
 
     private static bool TryGetString(JsonElement element, string propertyName, out string value)

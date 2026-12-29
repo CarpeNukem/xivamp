@@ -145,18 +145,68 @@ public sealed class PenumbraService : IDisposable
             if (settings is null)
                 return Result<IReadOnlyDictionary<string, PenumbraOptionGroup>>.Fail("Penumbra could not find the selected mod.");
 
-            var groups = settings.ToDictionary(
-                pair => pair.Key,
-                pair => new PenumbraOptionGroup(pair.Key, pair.Value.Item1, pair.Value.Item2),
-                StringComparer.OrdinalIgnoreCase);
+            var groups = PenumbraModMetadataReader.IndexOptionGroups(
+                settings.Select(pair => new PenumbraOptionGroup(pair.Key, pair.Value.Item1, pair.Value.Item2)),
+                group => group.Name,
+                out var duplicates);
+            this.WarnAboutDuplicateGroups(modDirectory, duplicates);
 
             return Result<IReadOnlyDictionary<string, PenumbraOptionGroup>>.Ok(groups);
         }
         catch (Exception ex)
         {
+            // Penumbra itself cannot list a mod that holds two groups of one name. Read the
+            // mod's files instead so the library keeps working until the mod is repaired.
+            var fromFiles = this.ReadOptionGroupsFromFiles(modDirectory);
+            if (fromFiles is not null)
+            {
+                this.log.Warning(ex, "Penumbra could not list options for {ModDirectory}; read them from the mod files instead.", modDirectory);
+                return Result<IReadOnlyDictionary<string, PenumbraOptionGroup>>.Ok(fromFiles);
+            }
+
             this.log.Error(ex, "Could not read Penumbra options for {ModDirectory}.", modDirectory);
             return Result<IReadOnlyDictionary<string, PenumbraOptionGroup>>.Fail($"Could not read Penumbra options: {ex.Message}");
         }
+    }
+
+    private Dictionary<string, PenumbraOptionGroup>? ReadOptionGroupsFromFiles(string modDirectory)
+    {
+        try
+        {
+            var modPath = this.ResolveModPath(modDirectory);
+            if (modPath is null)
+                return null;
+
+            var groups = PenumbraModMetadataReader.ReadOptionGroups(modPath);
+            if (groups.Count == 0)
+                return null;
+
+            var index = PenumbraModMetadataReader.IndexOptionGroups(
+                groups.Select(group => new PenumbraOptionGroup(
+                    group.Name,
+                    group.Options,
+                    Enum.TryParse<GroupType>(group.Type, true, out var type) ? type : GroupType.Single)),
+                group => group.Name,
+                out var duplicates);
+            this.WarnAboutDuplicateGroups(modDirectory, duplicates);
+            return index;
+        }
+        catch (Exception ex)
+        {
+            this.log.Error(ex, "Could not read option groups from the files of {ModDirectory}.", modDirectory);
+            return null;
+        }
+    }
+
+    private void WarnAboutDuplicateGroups(string modDirectory, IReadOnlyList<string> duplicates)
+    {
+        if (duplicates.Count == 0)
+            return;
+
+        this.log.Warning(
+            "Mod {ModDirectory} has more than one option group named {Groups}; only the first of each is used. Remove or rename the extra group in Penumbra's Edit Mod tab.",
+            modDirectory,
+            string.Join(", ", duplicates.Distinct(StringComparer.OrdinalIgnoreCase)));
     }
 
     /// <summary>

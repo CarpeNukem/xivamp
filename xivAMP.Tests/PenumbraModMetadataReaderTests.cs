@@ -196,6 +196,24 @@ public sealed class PenumbraModMetadataReaderTests : IDisposable
         Assert.NotEqual(before, after);
     }
 
+    [Fact]
+    public void DuplicateGroupFilesAreReadAndTheFirstWins()
+    {
+        this.WriteLegacyGroup("group_001_requests.json", "Requests", "Old Track", "files/old.scd");
+        this.WriteLegacyGroup("group_002_requests.json", "Requests", "New Track", "files/new.scd");
+        this.WriteLegacyGroup("group_003_music.json", "Music", "Track", "files/track.scd");
+        File.WriteAllText(Path.Combine(this.modPath, "group_004_broken.json"), "{ \"Name\": \"Brok");
+
+        var groups = PenumbraModMetadataReader.ReadOptionGroups(this.modPath);
+        var index = PenumbraModMetadataReader.IndexOptionGroups(groups, group => group.Name, out var duplicates);
+
+        Assert.Equal(3, groups.Count);
+        Assert.Equal(2, index.Count);
+        Assert.Equal(["Requests"], duplicates);
+        Assert.Equal(["Old Track"], index["requests"].Options);
+        Assert.Equal("Single", index["Music"].Type);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(this.modPath))
